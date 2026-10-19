@@ -580,6 +580,7 @@ export interface SanitizeOptions {
   normalizeHomoglyphs: boolean;
   stripMetadata: boolean;
   removeHiddenContent: boolean;
+  removeWhiteText: boolean;
 }
 
 /** Documento limpio recibido en memoria (no se guarda en el servidor). */

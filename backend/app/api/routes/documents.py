@@ -31,8 +31,20 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 #: pedir el informe despues). Va percent-encoded: una cabecera HTTP es ASCII.
 REPORT_HEADER = "X-Sanitize-Report"
 
-#: Formatos en los que el texto se limpia de verdad. En PDF solo se informa.
-_TEXT_REWRITE_FORMATS = ["txt", "md", "csv", "docx", "xlsx", "pptx", "odt", "ods", "odp"]
+#: Formatos en los que ademas del fichero se limpia el texto. En PDF depende
+#: de que la fuente declare su codificacion (el informe lo dice si no).
+_TEXT_REWRITE_FORMATS = [
+    "txt",
+    "md",
+    "csv",
+    "docx",
+    "xlsx",
+    "pptx",
+    "odt",
+    "ods",
+    "odp",
+    "pdf",
+]
 
 FileField = Annotated[UploadFile, File(description="Documento a limpiar.")]
 
@@ -44,6 +56,7 @@ def _options(
     normalize_homoglyphs: bool,
     strip_metadata: bool,
     remove_hidden_content: bool,
+    remove_white_text: bool,
 ) -> SanitizeOptions:
     return SanitizeOptions(
         remove_invisible=remove_invisible,
@@ -52,6 +65,7 @@ def _options(
         normalize_homoglyphs=normalize_homoglyphs,
         strip_metadata=strip_metadata,
         remove_hidden_content=remove_hidden_content,
+        remove_white_text=remove_white_text,
     )
 
 
@@ -97,6 +111,7 @@ def analyze(
     normalize_homoglyphs: Annotated[bool, Form()] = False,
     strip_metadata: Annotated[bool, Form()] = True,
     remove_hidden_content: Annotated[bool, Form()] = True,
+    remove_white_text: Annotated[bool, Form()] = False,
 ) -> SanitizeReportResponse:
     """Informe de las marcas del documento. No devuelve el documento.
 
@@ -115,6 +130,7 @@ def analyze(
             normalize_homoglyphs,
             strip_metadata,
             remove_hidden_content,
+            remove_white_text,
         ),
     )
     return SanitizeReportResponse.from_domain(report, include_size=False)
@@ -146,6 +162,7 @@ def clean(
     normalize_homoglyphs: Annotated[bool, Form()] = False,
     strip_metadata: Annotated[bool, Form()] = True,
     remove_hidden_content: Annotated[bool, Form()] = True,
+    remove_white_text: Annotated[bool, Form()] = False,
 ) -> Response:
     """Devuelve el documento limpio como descarga, con su informe en cabecera.
 
@@ -164,6 +181,7 @@ def clean(
             normalize_homoglyphs,
             strip_metadata,
             remove_hidden_content,
+            remove_white_text,
         ),
     )
 

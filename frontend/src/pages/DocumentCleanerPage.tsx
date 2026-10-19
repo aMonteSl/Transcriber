@@ -31,7 +31,14 @@ import type {
   SanitizeReport,
 } from '../types/api';
 import { formatBytes } from '../utils/format';
-import { describeSamples, markHint, markLabel, summarizeReport } from '../utils/marks';
+import {
+  describeSamples,
+  markHint,
+  markLabel,
+  markOption,
+  markOutcome,
+  summarizeReport,
+} from '../utils/marks';
 import { validateDocument } from '../utils/validation';
 
 /** Lo seguro por defecto: quita lo invisible y los metadatos, no el texto. */
@@ -42,6 +49,7 @@ const DEFAULT_OPTIONS: SanitizeOptions = {
   normalizeHomoglyphs: false,
   stripMetadata: true,
   removeHiddenContent: true,
+  removeWhiteText: false,
 };
 
 interface OptionDescriptor {
@@ -83,6 +91,12 @@ const OPTIONS: OptionDescriptor[] = [
     key: 'normalizeHomoglyphs',
     label: 'Letras de otro alfabeto',
     hint: 'Devuelve a su letra latina los caracteres cirílicos, griegos o estilizados infiltrados en palabras normales.',
+    rewrites: true,
+  },
+  {
+    key: 'removeWhiteText',
+    label: 'Texto en blanco',
+    hint: 'Borra los fragmentos escritos en blanco. Ojo: sobre un fondo oscuro o una imagen son texto que se lee.',
     rewrites: true,
   },
 ];
@@ -173,14 +187,14 @@ export function DocumentCleanerPage() {
     }
   };
 
-  const clean = async () => {
+  const clean = async (using: SanitizeOptions = options) => {
     if (!file) {
       return;
     }
     setBusy('clean');
     setError(null);
     try {
-      const result = await cleanDocument(file, options);
+      const result = await cleanDocument(file, using);
       setCleaned(result);
       setReport(result.report);
     } catch (cause: unknown) {
@@ -190,9 +204,15 @@ export function DocumentCleanerPage() {
     }
   };
 
-  const extension = file ? file.name.slice(file.name.lastIndexOf('.')).toLowerCase() : '';
-  const textIsRewritten =
-    !extension || limits.rewrites_text.includes(extension.replace('.', ''));
+  /** Activa la casilla que gobierna una familia y vuelve a limpiar. */
+  const cleanAlso = async (key: keyof SanitizeOptions | null) => {
+    if (!key) {
+      return;
+    }
+    const next = { ...options, [key]: true };
+    setOptions(next);
+    await clean(next);
+  };
 
   return (
     <div className="page page--narrow">
@@ -280,16 +300,6 @@ export function DocumentCleanerPage() {
           </button>
         </div>
 
-        {file && !textIsRewritten && (
-          <Notice
-            kind="info"
-            message={
-              `En ${extension} se limpian los metadatos y el contenido oculto, pero el texto ` +
-              'no se reescribe: cambiarlo descuadraría la maquetación. Las marcas que queden ' +
-              'en el texto se listan en el informe.'
-            }
-          />
-        )}
       </section>
 
       <ErrorMessage message={error} />
@@ -321,13 +331,26 @@ export function DocumentCleanerPage() {
                   <span className="cleaner__finding-head">
                     <strong>{markLabel(finding.kind)}</strong>
                     <span className="cleaner__count">{finding.count}</span>
-                    {!finding.removed && (
-                      <span className="badge badge--queued">solo detectado</span>
-                    )}
+                    <span className={`badge badge--${finding.removed ? 'completed' : 'queued'}`}>
+                      {finding.removed ? <IconCheck size={12} /> : <IconAlert size={12} />}
+                      {finding.removed ? 'eliminado' : 'se queda'}
+                    </span>
                   </span>
                   <span className="cleaner__finding-hint">{markHint(finding.kind)}</span>
+                  <span className="cleaner__finding-outcome">{markOutcome(finding)}</span>
                   {finding.samples.length > 0 && (
                     <span className="mono cleaner__samples">{describeSamples(finding)}</span>
+                  )}
+                  {!finding.removed && markOption(finding.kind) && (
+                    <button
+                      type="button"
+                      className="button button--link cleaner__fix"
+                      disabled={busy !== null}
+                      onClick={() => void cleanAlso(markOption(finding.kind))}
+                    >
+                      <IconEraser size={13} className="button__icon" />
+                      Quitarlo también
+                    </button>
                   )}
                 </li>
               ))}

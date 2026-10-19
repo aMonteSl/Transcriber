@@ -6,12 +6,47 @@
  * conozca, se muestra tal cual en lugar de romper la página.
  */
 
-import type { MarkKind, SanitizeFinding } from '../types/api';
+import type { MarkKind, SanitizeFinding, SanitizeOptions } from '../types/api';
 
 interface MarkLabel {
   label: string;
   hint: string;
 }
+
+/**
+ * Opción que controla cada familia.
+ *
+ * Sirve para dos cosas: explicar por qué algo no se ha eliminado y ofrecer
+ * quitarlo de un clic sin que haya que adivinar qué casilla toca.
+ */
+const CONTROLLED_BY: Record<MarkKind, keyof SanitizeOptions> = {
+  zero_width: 'removeInvisible',
+  variation_selector: 'removeInvisible',
+  tag: 'removeInvisible',
+  bidi_control: 'removeInvisible',
+  soft_hyphen: 'removeInvisible',
+  private_use: 'removeInvisible',
+  noncharacter: 'removeInvisible',
+  control: 'removeInvisible',
+  exotic_space: 'normalizeSpaces',
+  line_separator: 'normalizeSpaces',
+  typography: 'normalizePunctuation',
+  homoglyph: 'normalizeHomoglyphs',
+  styled_ascii: 'normalizeHomoglyphs',
+  metadata: 'stripMetadata',
+  hidden_text: 'removeHiddenContent',
+  annotation: 'removeHiddenContent',
+  embedded_script: 'removeHiddenContent',
+  white_text: 'removeWhiteText',
+};
+
+/** Por qué una familia se queda en el documento aunque se haya detectado. */
+const KEPT_BECAUSE: Partial<Record<MarkKind, string>> = {
+  typography: 'En español la raya de diálogo y las comillas curvas son correctas, así que no se tocan por defecto.',
+  homoglyph: 'Cambiar letras es alterar el texto, así que no se hace sin pedirlo.',
+  styled_ascii: 'Cambiar letras es alterar el texto, así que no se hace sin pedirlo.',
+  white_text: 'Sobre un fondo oscuro o una imagen ese texto se lee perfectamente: borrarlo sería borrar contenido.',
+};
 
 const LABELS: Record<MarkKind, MarkLabel> = {
   zero_width: {
@@ -101,6 +136,19 @@ export function markHint(kind: MarkKind): string {
 /** `['U+200B', 'U+FE0F']` → `'U+200B, U+FE0F'` (vacío si no hay ejemplos). */
 export function describeSamples(finding: SanitizeFinding): string {
   return finding.samples.join(', ');
+}
+
+/** Casilla que gobierna esa familia, para activarla desde el propio informe. */
+export function markOption(kind: MarkKind): keyof SanitizeOptions | null {
+  return CONTROLLED_BY[kind] ?? null;
+}
+
+/** Qué se ha hecho con la familia, en una línea. */
+export function markOutcome(finding: SanitizeFinding): string {
+  if (finding.removed) {
+    return finding.count === 1 ? 'Se ha quitado.' : `Se han quitado las ${finding.count}.`;
+  }
+  return KEPT_BECAUSE[finding.kind] ?? 'Se ha dejado tal cual: activa su casilla si quieres quitarlo.';
 }
 
 /** Resumen de una línea para la cabecera del informe. */

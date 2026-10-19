@@ -157,6 +157,22 @@ port_in_use() {
   netstat -ano 2>/dev/null | grep -Eq "[:.]$1[[:space:]].*LISTEN"
 }
 
+# Primer puerto libre a partir del indicado (hasta 20 intentos).
+# Que el puerto este ocupado no es motivo para no arrancar: casi siempre es una
+# ventana anterior de la propia aplicacion o un servidor de otro proyecto.
+find_free_port() {
+  local candidate="$1"
+  local limit=$(( $1 + 20 ))
+  while [ "$candidate" -lt "$limit" ] && [ "$candidate" -le 65535 ]; do
+    if ! port_in_use "$candidate"; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+    candidate=$(( candidate + 1 ))
+  done
+  return 1
+}
+
 # PID (de Windows) que escucha en el puerto indicado, si lo hay.
 listener_pid() {
   netstat -ano 2>/dev/null \
@@ -196,9 +212,18 @@ cleanup() {
 }
 
 start_backend() {
-  if port_in_use "$API_PORT"; then
-    die "el puerto $API_PORT ya esta ocupado. Usa: API_PORT=8001 ./scripts/start.sh"
+  local chosen
+  if ! chosen="$(find_free_port "$API_PORT")"; then
+    die "no hay ningun puerto libre entre $API_PORT y $(( API_PORT + 19 ))."
   fi
+  if [ "$chosen" != "$API_PORT" ]; then
+    warn "el puerto $API_PORT esta ocupado: el backend arranca en el $chosen."
+    API_PORT="$chosen"
+  fi
+  # El frontend tiene su URL de la API en frontend/.env, que apunta al puerto
+  # de siempre. Si el backend ha acabado en otro, se le pasa por el entorno:
+  # Vite da prioridad a las variables VITE_* del proceso.
+  export VITE_API_BASE_URL="http://localhost:$API_PORT"
   step "Arrancando backend en http://localhost:$API_PORT"
   (cd "$BACKEND_DIR" && exec "$(venv_python)" -m uvicorn app.main:app --reload \
       --host 127.0.0.1 --port "$API_PORT") &
@@ -206,11 +231,18 @@ start_backend() {
 }
 
 start_frontend() {
-  if port_in_use "$FRONTEND_PORT"; then
-    die "el puerto $FRONTEND_PORT ya esta ocupado (otro 'npm run dev' abierto?)."
+  local chosen
+  if ! chosen="$(find_free_port "$FRONTEND_PORT")"; then
+    die "no hay ningun puerto libre entre $FRONTEND_PORT y $(( FRONTEND_PORT + 19 ))."
+  fi
+  if [ "$chosen" != "$FRONTEND_PORT" ]; then
+    warn "el puerto $FRONTEND_PORT esta ocupado: el frontend arranca en el $chosen."
+    FRONTEND_PORT="$chosen"
   fi
   step "Arrancando frontend en http://localhost:$FRONTEND_PORT"
-  (cd "$FRONTEND_DIR" && exec npm run dev) &
+  # Con --strictPort Vite no cambia de puerto por su cuenta, que nos dejaria
+  # anunciando una direccion equivocada; el puerto libre ya lo hemos elegido.
+  (cd "$FRONTEND_DIR" && exec npm run dev -- --port "$FRONTEND_PORT" --strictPort) &
   FRONTEND_PID=$!
 }
 

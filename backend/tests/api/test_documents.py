@@ -123,15 +123,18 @@ def test_clean_de_un_docx_devuelve_un_docx_que_sigue_abriendose(client: TestClie
         assert "marca oculta" not in archive.read("word/document.xml").decode()
 
 
-def test_clean_de_un_pdf_avisa_de_su_limitacion(client: TestClient) -> None:
+def test_clean_de_un_pdf_limpia_el_texto_y_los_metadatos(client: TestClient) -> None:
     response = client.post(
         CLEAN, files={"file": ("informe.pdf", build_pdf(visible="prue\u00adba"))}
     )
     report = read_report(response)
+    kinds = {finding["kind"]: finding for finding in report["findings"]}
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/pdf"
-    assert any("maquetacion" in note for note in report["notes"])
+    assert kinds["soft_hyphen"]["removed"] is True
+    assert kinds["metadata"]["removed"] is True
+    assert kinds["hidden_text"]["removed"] is True
 
 
 def test_clean_no_cambia_nada_si_se_apagan_todas_las_opciones(client: TestClient) -> None:

@@ -654,3 +654,14 @@
   color: var(--text-subtle);
   word-break: break-all;
 }
+
+.cleaner__finding-outcome {
+  font-size: var(--text-sm);
+  color: var(--text);
+}
+
+.cleaner__fix {
+  align-self: flex-start;
+  margin-top: 0.15rem;
+  padding-left: 0;
+}

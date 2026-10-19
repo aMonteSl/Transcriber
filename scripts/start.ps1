@@ -161,6 +161,64 @@ function Get-ProcessLabel {
     return "PID $ProcessId"
 }
 
+function Test-PortFree {
+    <#
+    True si se puede escuchar en el puerto.
+
+    Se intenta abrir el socket de verdad en vez de mirar la lista de
+    conexiones: es la unica comprobacion que no miente (un socket en TIME_WAIT
+    aparece ocupado y se puede usar; uno de otro usuario no aparece y no).
+    #>
+    param([int] $Number)
+
+    $listener = $null
+    try {
+        $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback), $Number
+        $listener.Start()
+        return $true
+    }
+    catch {
+        return $false
+    }
+    finally {
+        if ($listener) { $listener.Stop() }
+    }
+}
+
+function Find-FreePort {
+    <# Primer puerto libre desde el preferido. 0 si no hay ninguno. #>
+    param([int] $Preferred, [int] $Attempts = 20)
+
+    for ($candidate = $Preferred; $candidate -lt $Preferred + $Attempts; $candidate++) {
+        if ($candidate -gt 65535) { break }
+        if (Test-PortFree -Number $candidate) { return $candidate }
+    }
+    return 0
+}
+
+function Resolve-Port {
+    <#
+    Puerto donde arrancar: el pedido si esta libre, el siguiente libre si no.
+
+    Que el puerto este ocupado no es motivo para no arrancar: casi siempre es
+    una ventana anterior de la propia aplicacion o un servidor de otro
+    proyecto, y lo que quiere quien ejecuta esto es abrir la aplicacion.
+    #>
+    param([int] $Preferred, [string] $Label)
+
+    if (Test-PortFree -Number $Preferred) { return $Preferred }
+
+    $owner = Get-PortOwner -Number $Preferred
+    $who = if ($owner) { Get-ProcessLabel $owner } else { 'otro programa' }
+    $free = Find-FreePort -Preferred ($Preferred + 1)
+    if ($free -eq 0) {
+        Write-Problem "El puerto $Preferred lo usa $who y no hay ninguno libre despues."
+        return 0
+    }
+    Write-Warn "El puerto $Preferred lo usa ${who}: el $Label arranca en el $free."
+    return $free
+}
+
 function Initialize-ChildJob {
     <#
     Mete los servidores en un "job object" de Windows con KILL_ON_JOB_CLOSE:
@@ -531,11 +589,12 @@ function Start-Servers {
     Initialize-ChildJob | Out-Null
 
     if (-not $FrontendOnly) {
-        $owner = Get-PortOwner -Number $Port
-        if ($owner) {
-            Write-Problem "El puerto $Port ya lo usa $(Get-ProcessLabel $owner). Cierralo o usa -Port 8080."
-            return $processes
-        }
+        $script:Port = Resolve-Port -Preferred $Port -Label 'backend'
+        if ($Port -eq 0) { return $processes }
+        # El frontend tiene su URL de la API en frontend\.env, que apunta al
+        # puerto de siempre. Si el backend ha acabado en otro, se le pasa por
+        # el entorno: Vite da prioridad a las variables VITE_* del proceso.
+        $env:VITE_API_BASE_URL = "http://localhost:$Port"
         Write-Step "Backend en http://localhost:$Port"
         # -NoNewWindow: comparten la consola del lanzador, asi que al cerrarla
         # (o con Ctrl+C) se paran con ella y no quedan servidores sueltos.
@@ -547,13 +606,12 @@ function Start-Servers {
     }
 
     if (-not $BackendOnly) {
-        $owner = Get-PortOwner -Number $FrontendPort
-        if ($owner) {
-            Write-Problem "El puerto $FrontendPort ya lo usa $(Get-ProcessLabel $owner) (otro 'npm run dev'?)."
-            return $processes
-        }
+        $script:FrontendPort = Resolve-Port -Preferred $FrontendPort -Label 'frontend'
+        if ($FrontendPort -eq 0) { return $processes }
         Write-Step "Frontend en http://localhost:$FrontendPort"
         # El puerto se le pasa a Vite: si no, arranca en el suyo por defecto.
+        # Con -strictPort no lo cambia por su cuenta, que nos dejaria anunciando
+        # una direccion equivocada; el puerto libre ya lo hemos elegido aqui.
         $server = Start-Process -FilePath 'cmd.exe' `
             -ArgumentList '/c', "npm run dev -- --port $FrontendPort --strictPort" `
             -WorkingDirectory $frontend -NoNewWindow -PassThru

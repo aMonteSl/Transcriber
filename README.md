@@ -83,6 +83,12 @@ Opciones de `start.ps1`: `-Port 8080`, `-FrontendPort 5174`, `-ForceInstall`
 (reinstala aunque no haya cambios), `-NoInstall` (solo informa), `-NoBrowser`,
 `-Diarization` (instala también PyTorch y pyannote, ~3 GB).
 
+**Si el puerto está ocupado no hace falta hacer nada**: el lanzador avisa de
+quién lo tiene y arranca en el siguiente libre (hasta 20 más arriba), tanto el
+backend como el frontend. Si el backend acaba en otro puerto, al frontend se le
+pasa la URL de la API por el entorno, así que siguen hablándose sin tocar
+`frontend/.env`. En Git Bash es igual con `API_PORT=8080 ./scripts/start.sh`.
+
 El diagnóstico por separado, sin tocar nada:
 
 ```powershell
@@ -827,7 +833,7 @@ el fichero, y *Limpiar documento* lo devuelve ya limpio con el mismo informe.
 | Espacios especiales | No separable (`U+00A0`), finos, de media eme… pasan a espacio normal |
 | Metadatos | Autor, empresa, programa generador, rutas locales, identificadores de sesión de edición (`w:rsid`), propiedades personalizadas y miniatura |
 | Contenido oculto | Texto marcado como oculto (`w:vanish`), revisiones y texto borrado, comentarios, campos con instrucciones, anotaciones, JavaScript incrustado y ficheros adjuntos |
-| Opcional (apagado) | Puntuación tipográfica a ASCII y letras de otro alfabeto con forma latina |
+| Opcional (apagado) | Puntuación tipográfica a ASCII, letras de otro alfabeto con forma latina y texto escrito en blanco |
 
 **Blindaje del español**: las tildes, la eñe, los signos de apertura, las
 comillas angulares, el punto volado de la ele geminada y los ordinales
@@ -845,16 +851,22 @@ donde están, porque sin ellos esos caracteres se rompen.
 | `.txt`, `.md`, `.csv`, `.json`, `.srt`, `.vtt` | Sí, completo | — | Se conserva |
 | `.docx`, `.xlsx`, `.pptx` | Sí, completo | Sí, exhaustivo | Se conserva: se reescribe el XML dentro del ZIP, no se regenera el fichero |
 | `.odt`, `.ods`, `.odp` | Sí, completo | Sí, exhaustivo | Se conserva |
-| `.pdf` | **Solo se informa** | Sí, exhaustivo | Se conserva |
+| `.pdf` | Sí, si la fuente declara su codificación | Sí, exhaustivo | Se conserva |
 
-El PDF es el caso honesto: se le quitan los metadatos (Info y XMP), el texto
-dibujado en modo invisible, las anotaciones, el JavaScript y los objetos
-huérfanos de ediciones anteriores, pero **el texto visible no se reescribe**.
-Un PDF no tiene párrafos, sino operadores con posiciones absolutas y kerning ya
-calculado, y a menudo fuentes incrustadas en subconjunto: cambiar un carácter
-descuadra la línea o deja un hueco. Las marcas que queden en el texto se listan
-en el informe con el aviso de que siguen ahí (y la recomendación de limpiar el
-documento en su formato editable y volver a exportarlo).
+En PDF el texto no se reescribe: se **quitan los códigos** que dibujan un
+carácter invisible. Un PDF no guarda párrafos, sino órdenes de dibujo con
+posiciones absolutas y kerning ya calculado; quitar un glifo invisible no mueve
+nada de sitio, mientras que sustituir un carácter por otro sí descuadraría la
+línea. Para saber qué dibuja cada código se lee el `/ToUnicode` de la fuente
+(las compuestas lo incrustan para que el texto se pueda copiar) o su
+codificación estándar (`WinAnsi`, `MacRoman`...). Si una fuente no declara
+ninguna de las dos, su texto se deja intacto y el informe lo dice: antes que
+adivinar y corromper el documento, se avisa.
+
+Además, en PDF se quitan los metadatos (Info y XMP, del documento y de cada
+página), el texto dibujado en modo invisible, el contenido de las capas
+opcionales apagadas, las anotaciones, el JavaScript y las acciones de apertura,
+los ficheros incrustados y los objetos huérfanos de ediciones anteriores.
 
 ### Lo que NO hace
 

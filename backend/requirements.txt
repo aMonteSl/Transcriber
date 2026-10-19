@@ -37,9 +37,7 @@ nvidia-cudnn-cu12>=9.1
 #   lxml    reescribe el XML de los .docx/.odt conservando el paquete original
 #           (no se usa python-docx: regenera el fichero y pierde lo que no
 #           modela, justo lo contrario de lo que necesita un limpiador)
-#   pikepdf limpia metadatos, texto invisible, anotaciones y JavaScript del PDF
-#   pypdf   extrae el texto del PDF para poder INFORMAR de las marcas que
-#           quedan en el (en PDF no se reescribe el texto: ver app/services/sanitize/pdf.py)
+#   pikepdf lee y reescribe el PDF: metadatos, flujos de contenido (texto
+#           invisible y codigos de caracteres invisibles), anotaciones y scripts
 lxml>=5.3
 pikepdf>=9.0
-pypdf>=5.1

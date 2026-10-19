@@ -26,6 +26,7 @@ function buildForm(file: File, options: SanitizeOptions): FormData {
   form.append('normalize_homoglyphs', String(options.normalizeHomoglyphs));
   form.append('strip_metadata', String(options.stripMetadata));
   form.append('remove_hidden_content', String(options.removeHiddenContent));
+  form.append('remove_white_text', String(options.removeWhiteText));
   return form;
 }
 

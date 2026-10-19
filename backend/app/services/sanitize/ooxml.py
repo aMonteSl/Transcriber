@@ -157,10 +157,11 @@ class OfficeCleaner(DocumentCleaner):
                 target.writestr(name, rewritten.get(name, parts[name]))
 
         findings = collector.findings()
-        if any(finding.kind is MarkKind.WHITE_TEXT for finding in findings):
+        if any(finding.kind is MarkKind.WHITE_TEXT and not finding.removed for finding in findings):
             notes.append(
-                "Hay texto en color blanco: se avisa pero no se borra, porque sobre un "
-                "fondo oscuro es texto perfectamente visible."
+                "Hay texto escrito en blanco. No se borra por defecto porque sobre un fondo "
+                "oscuro o una imagen se lee perfectamente: seria borrar contenido visible. "
+                "Marca la opcion Texto en blanco si quieres quitarlo."
             )
         return CleanResult(content=buffer.getvalue(), findings=findings, notes=notes)
 
@@ -238,7 +239,7 @@ class OfficeCleaner(DocumentCleaner):
         if options.strip_metadata:
             changed |= self._strip_session_marks(root, collector)
 
-        self._detect_white_text(name, root, collector)
+        changed |= self._handle_white_text(name, root, options, collector)
 
         for element in root.iter():
             if _localname(element.tag) not in _TEXT_TAGS or not element.text:
@@ -328,22 +329,41 @@ class OfficeCleaner(DocumentCleaner):
             changed = True
         return changed
 
-    def _detect_white_text(self, name: str, root: etree._Element, collector: MarkCollector) -> None:
-        """Avisa del texto en blanco sin tocarlo: puede ser legitimo.
+    def _handle_white_text(
+        self,
+        name: str,
+        root: etree._Element,
+        options: SanitizeOptions,
+        collector: MarkCollector,
+    ) -> bool:
+        """Texto escrito en blanco: se avisa siempre y se quita si se pide.
 
-        Solo se mira el formato directo de un fragmento con texto. Las
+        No se quita por defecto porque sobre un fondo oscuro o una imagen ese
+        texto se lee perfectamente, y borrarlo seria borrar contenido visible.
+        Solo se mira el formato directo de un fragmento con texto: las
         definiciones de estilo llevan muchisimos blancos (los titulos sobre
         fondo de color) y contarlas convertiria el informe en ruido.
         """
         if name in _STYLE_PARTS or "/theme/" in name:
-            return
-        for color in root.iter(f"{{{W}}}color"):
+            return False
+
+        changed = False
+        for color in list(root.iter(f"{{{W}}}color")):
             if (color.get(f"{{{W}}}val") or "").upper() not in {"FFFFFF", "FFF"}:
                 continue
             properties = color.getparent()
             run = properties.getparent() if properties is not None else None
-            if run is not None and _localname(run.tag) == "r":
-                collector.add(MarkKind.WHITE_TEXT, sample="texto en blanco", removed=False)
+            if run is None or _localname(run.tag) != "r":
+                continue
+            collector.add(
+                MarkKind.WHITE_TEXT,
+                sample="texto en blanco",
+                removed=options.remove_white_text,
+            )
+            if options.remove_white_text:
+                _drop(run)
+                changed = True
+        return changed
 
     # -- Coherencia del paquete ---------------------------------------------
 

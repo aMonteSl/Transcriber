@@ -165,9 +165,8 @@ def build_pdf(
 ) -> bytes:
     """Un PDF de una pagina con texto visible, texto invisible y metadatos.
 
-    La fuente declara `WinAnsiEncoding` para que el texto se pueda extraer con
-    fidelidad: asi el test puede comprobar que las marcas del texto VISIBLE se
-    informan (en PDF no se reescribe el texto, solo se avisa).
+    La fuente declara `WinAnsiEncoding`: con eso el limpiador sabe que dibuja
+    cada codigo y puede quitar del texto visible los que son invisibles.
     """
     stream = (
         f"BT /F1 14 Tf 72 720 Td ({visible}) Tj ET\n"
@@ -346,19 +345,36 @@ def test_el_pdf_pierde_metadatos_texto_invisible_y_javascript(
     assert MarkKind.HIDDEN_TEXT in kinds(document.report)
 
 
-def test_el_pdf_avisa_de_lo_que_no_puede_limpiar(sanitizer: DocumentSanitizer) -> None:
-    """Una marca en el texto visible del PDF se informa, pero no se elimina.
+def test_el_pdf_limpia_las_marcas_del_texto_visible(sanitizer: DocumentSanitizer) -> None:
+    """Las marcas del texto visible se quitan, no solo se informan.
 
-    Es la limitacion honesta del formato: reescribir el texto de un PDF
-    descuadra la maquetacion, asi que el informe dice que sigue ahi.
+    Se quita el codigo que dibuja el caracter invisible, no se sustituye texto:
+    la linea no se mueve de sitio.
     """
-    pytest.importorskip("pypdf")
-    document = sanitizer.clean(build_pdf(visible="prue\u00adba marcada"), "informe.pdf")
+    pypdf = pytest.importorskip("pypdf")
+    document = sanitizer.clean(build_pdf(visible="prue\u00adba de espa\u00a0cio"), "informe.pdf")
 
     soft_hyphen = next(f for f in document.report.findings if f.kind is MarkKind.SOFT_HYPHEN)
-    assert soft_hyphen.removed is False
-    assert any("maquetacion" in note for note in document.report.notes)
-    assert any(".docx" in note for note in document.report.notes)
+    assert soft_hyphen.removed is True
+
+    text = pypdf.PdfReader(io.BytesIO(document.content)).pages[0].extract_text() or ""
+    assert "\u00ad" not in text
+    assert "\u00a0" not in text
+    assert "prueba de espa cio" in text
+
+
+def test_el_pdf_no_toca_el_texto_de_una_fuente_que_no_puede_leer(
+    sanitizer: DocumentSanitizer,
+) -> None:
+    """Sin saber que dibuja cada codigo no se adivina: se deja y se avisa."""
+    pdf = (
+        build_pdf()
+        .replace(b"/Encoding /WinAnsiEncoding ", b"")
+        .replace(b"/Subtype /Type1", b"/Subtype /Type0")
+    )
+    document = sanitizer.clean(pdf, "informe.pdf")
+
+    assert any("codificacion" in note for note in document.report.notes)
 
 
 # -- Guardias ----------------------------------------------------------------
@@ -426,3 +442,15 @@ def test_las_extensiones_soportadas_incluyen_los_formatos_prometidos(
     assert {".txt", ".md", ".docx", ".odt", ".pdf", ".pptx", ".xlsx"} <= set(
         sanitizer.supported_extensions
     )
+
+
+def test_el_texto_en_blanco_se_quita_si_se_pide(sanitizer: DocumentSanitizer) -> None:
+    document = sanitizer.clean(
+        build_docx(), "informe.docx", SanitizeOptions(remove_white_text=True)
+    )
+    white = next(f for f in document.report.findings if f.kind is MarkKind.WHITE_TEXT)
+
+    assert white.removed is True
+    assert not any("blanco" in note for note in document.report.notes)
+    with zipfile.ZipFile(io.BytesIO(document.content)) as archive:
+        assert "en blanco" not in archive.read("word/document.xml").decode()
