@@ -1,0 +1,45 @@
+# Dependencias de ejecucion de Class Transcriber (backend).
+# Se usan cotas minimas en lugar de versiones exactas: no hay conflictos
+# conocidos entre estas librerias y asi se reciben parches de seguridad.
+#
+#   pip install -r requirements.txt
+#
+# NOTA GPU: faster-whisper usa CTranslate2, que carga cuBLAS y cuDNN en tiempo
+# de ejecucion pero NO los incluye en su rueda. Se instalan como paquetes de
+# NVIDIA (abajo) y la aplicacion registra sus DLL al arrancar. PyTorch NO es
+# necesario para transcribir. Ver README (seccion CUDA/GPU).
+
+# --- API -------------------------------------------------------------------
+fastapi>=0.115
+uvicorn[standard]>=0.32
+python-multipart>=0.0.12
+
+# --- Configuracion y validacion --------------------------------------------
+pydantic>=2.9
+pydantic-settings>=2.6
+python-dotenv>=1.0
+
+# --- Perfiles de asignatura (subjects/*/config.yaml) ------------------------
+PyYAML>=6.0
+
+# --- Motor de transcripcion -------------------------------------------------
+faster-whisper>=1.1
+
+# --- Runtime CUDA para la GPU (cuBLAS 12 + cuDNN 9) -------------------------
+# Sin GPU NVIDIA sobran, pero son inofensivos y evitan tener que instalar el
+# CUDA Toolkit completo. ~1 GB en disco.
+nvidia-cublas-cu12>=12.4
+nvidia-cudnn-cu12>=9.1
+
+# --- Limpiador de marcas invisibles ----------------------------------------
+# Apartado independiente (subir documento -> limpiar -> descargar). Los tres
+# son ligeros y con ruedas para Windows:
+#   lxml    reescribe el XML de los .docx/.odt conservando el paquete original
+#           (no se usa python-docx: regenera el fichero y pierde lo que no
+#           modela, justo lo contrario de lo que necesita un limpiador)
+#   pikepdf limpia metadatos, texto invisible, anotaciones y JavaScript del PDF
+#   pypdf   extrae el texto del PDF para poder INFORMAR de las marcas que
+#           quedan en el (en PDF no se reescribe el texto: ver app/services/sanitize/pdf.py)
+lxml>=5.3
+pikepdf>=9.0
+pypdf>=5.1

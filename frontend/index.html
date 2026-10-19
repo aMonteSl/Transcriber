@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f6f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0d0f14" media="(prefers-color-scheme: dark)" />
+    <meta
+      name="description"
+      content="Transcripción local de clases universitarias largas con terminología técnica."
+    />
+    <title>Class Transcriber</title>
+    <script>
+      /*
+       * Aplica el tema guardado ANTES del primer pintado para que no haya un
+       * parpadeo blanco al abrir en oscuro. Es el mismo criterio que
+       * `src/config/theme.ts`; se duplica aquí a propósito porque debe
+       * ejecutarse antes de que cargue el bundle.
+       */
+      (function () {
+        try {
+          var stored = localStorage.getItem('class-transcriber:theme');
+          if (stored === 'light' || stored === 'dark') {
+            document.documentElement.setAttribute('data-theme', stored);
+          }
+        } catch (error) {
+          /* Almacenamiento bloqueado: manda prefers-color-scheme. */
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

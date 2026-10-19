@@ -1,0 +1,18 @@
+/**
+ * Hoja de estilos raíz.
+ *
+ * Se divide por responsabilidad en `src/styles/` para que ningún archivo
+ * concentre todo el diseño:
+ *
+ *   tokens.css      colores (claro/oscuro), espaciado, radios, tipografía
+ *   base.css        reset, tipografía base, foco, scrollbars, página
+ *   components.css  piezas reutilizables (panel, botón, campo, insignia...)
+ *   app.css         estructura: barra lateral, biblioteca, detalle, reproductor
+ *   operations.css  forma de onda, editores de cortes/tramos, productos, bandeja
+ */
+
+@import './styles/tokens.css';
+@import './styles/base.css';
+@import './styles/components.css';
+@import './styles/app.css';
+@import './styles/operations.css';

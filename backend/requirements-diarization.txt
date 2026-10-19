@@ -1,0 +1,22 @@
+# Dependencias OPCIONALES para la diarizacion de hablantes (pyannote.audio).
+#
+#   pip install -r requirements-diarization.txt
+#
+# Son pesadas (PyTorch con CUDA ronda los 3 GB), por eso van aparte: la
+# aplicacion arranca y transcribe sin ellas; /health indica si estan.
+#
+# GPU: en Windows la rueda de `torch` de PyPI es solo CPU. Las ruedas con CUDA
+# viven en el indice de PyTorch. Se fija la variante cu128 porque:
+#   - es la primera con kernels para Blackwell (RTX 50xx);
+#   - comparte CUDA 12 con CTranslate2 (Faster-Whisper), de modo que ambos
+#     motores conviven en el mismo proceso con el mismo cuBLAS/cuDNN.
+#
+# Ademas, el modelo requiere aceptar sus condiciones en Hugging Face y un
+# token en HF_TOKEN para la descarga inicial. Ver README (Speaker diarization).
+
+--extra-index-url https://download.pytorch.org/whl/cu128
+
+torch==2.11.0+cu128 ; sys_platform == "win32"
+torch>=2.8 ; sys_platform != "win32"
+
+pyannote.audio>=4.0,<5
