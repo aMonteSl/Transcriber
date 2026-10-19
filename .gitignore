@@ -39,8 +39,11 @@ data/transcripts/*
 data/trash/*
 !data/**/.gitkeep
 
-# Modelos descargados (Faster-Whisper / HuggingFace cache local)
-models/
+# Modelos descargados (Faster-Whisper / HuggingFace cache local).
+# Las barras iniciales importan: sin ellas, `models/` tambien excluia
+# `backend/app/models/`, que es codigo fuente y debe estar en el repositorio.
+/models/
+/backend/models/
 .cache/
 
 # ---------------------------------------------------------------------------
