@@ -1,6 +1,7 @@
 /**
  * Detalle de una clase: grabación (reproductor y forma de onda), estado de la
- * transcripción, texto, descargas, versiones y operaciones de audio.
+ * transcripción, chat con la clase, texto, descargas, versiones y operaciones
+ * de audio.
  *
  * Estados: sin transcribir (botón Transcribir), procesando (progreso real),
  * error (reintentar), transcrita (texto, exports, versiones).
@@ -10,6 +11,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import { AudioPlayer, type AudioPlayerHandle } from '../components/AudioPlayer';
+import { ChatPanel } from '../components/ChatPanel';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DownloadDialog } from '../components/DownloadDialog';
 import { EnhanceDialog, type EnhanceValues } from '../components/EnhanceDialog';
@@ -476,6 +478,12 @@ export function TranscriptionDetailPage() {
               </div>
             </dl>
           </section>
+
+          <ChatPanel
+            key={detail.id}
+            recordingId={detail.id}
+            onSeek={hasAudio ? (seconds) => playerRef.current?.seekTo(seconds) : undefined}
+          />
 
           <section className="panel">
             <header className="panel__header">

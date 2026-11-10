@@ -15,6 +15,10 @@ de informática, telecomunicaciones, IA/ML, redes y programación.
 - **Biblioteca**: cada clase completada se conserva con su grabación,
   transcripción, exports y metadatos; sobrevive a reinicios y se reproduce en
   el navegador sincronizada con el texto.
+- **Chat con la clase** (opcional): un modelo de lenguaje **local** (Ollama)
+  responde preguntas sobre la transcripción — resumen por puntos, qué se acordó
+  al final, tareas y fechas — citando el minuto en que se dijo. Nada sale del
+  equipo.
 - Backend FastAPI + frontend React/TypeScript, con arquitectura por capas para
   poder cambiar de motor de transcripción sin reescribir la aplicación.
 
@@ -154,12 +158,13 @@ la configuración con detalle.
 8. [Speaker diarization](#speaker-diarization)
 9. [Biblioteca](#biblioteca)
 10. [Operaciones de audio](#operaciones-de-audio)
-11. [Limpiador de documentos](#limpiador-de-documentos)
-12. [Perfiles de asignatura](#perfiles-de-asignatura)
-13. [Estructura del proyecto](#estructura-del-proyecto)
-14. [Tests y calidad](#tests-y-calidad)
-15. [Estado actual](#estado-actual)
-16. [Roadmap](#roadmap)
+11. [Chat con la clase](#chat-con-la-clase)
+12. [Limpiador de documentos](#limpiador-de-documentos)
+13. [Perfiles de asignatura](#perfiles-de-asignatura)
+14. [Estructura del proyecto](#estructura-del-proyecto)
+15. [Tests y calidad](#tests-y-calidad)
+16. [Estado actual](#estado-actual)
+17. [Roadmap](#roadmap)
 
 ---
 
@@ -205,6 +210,7 @@ está en **[docs/architecture.md](docs/architecture.md)**.
 | Node.js   | 20 o superior     | Probado con 24                                          |
 | FFmpeg    | 6 o superior      | Obligatorio: sin él no se puede procesar audio          |
 | GPU CUDA  | Opcional          | NVIDIA con drivers recientes; sin ella se usa CPU       |
+| Ollama    | Opcional          | Solo para el [chat con la clase](#chat-con-la-clase); modelo `gemma3:4b` (3,4 GB) |
 
 ### Python
 
@@ -394,6 +400,12 @@ Variables principales:
 | `CLEANUP_ON_STARTUP`           | `true`           | Barrer restos de la ejecución anterior al arrancar |
 | `TRASH_DIR`                    | `../data/trash`  | Papelera: lo que se elimina desde la interfaz se mueve aquí |
 | `TRASH_RETENTION_DAYS`         | `30`             | Días hasta purgar la papelera al arrancar (`0` = solo a mano) |
+| `CHAT_ENABLED`                 | `true`           | Activa el chat con la clase (necesita Ollama; ver [Chat con la clase](#chat-con-la-clase)) |
+| `OLLAMA_BASE_URL`              | `http://127.0.0.1:11434` | Dónde escucha Ollama                                |
+| `CHAT_MODEL`                   | `gemma3:4b`      | Modelo de Ollama que responde (cualquiera de `ollama list`) |
+| `CHAT_CONTEXT_TOKENS`          | `16384`          | Ventana de contexto pedida a Ollama; más contexto = más clase leída literal, y más VRAM |
+| `CHAT_MAX_RESPONSE_TOKENS`     | `1024`           | Longitud máxima de cada respuesta                           |
+| `CHAT_KEEP_ALIVE`              | `10m`            | Tiempo que Ollama mantiene el modelo en memoria tras responder (`0` = lo descarga al acabar) |
 | `SANITIZE_MAX_SIZE_MB`         | `25`             | Tamaño máximo del documento en el limpiador de marcas invisibles |
 | `SANITIZE_MAX_ZIP_ENTRIES`     | `2000`           | Partes internas máximas de un `.docx`/`.odt` (defensa contra ZIP maliciosos) |
 | `SANITIZE_MAX_EXPANDED_MB`     | `200`            | Tamaño máximo ya descomprimido de ese ZIP                   |
@@ -502,6 +514,10 @@ Prefijo: `/api/v1`
 | `POST` | `/operations/trim`              | Elimina tramos de una grabación → una clase nueva (`202`)    |
 | `POST` | `/operations/merge`             | Une varias grabaciones en una (`202`)                        |
 | `POST` | `/operations/enhance`           | Mejora el sonido (paso alto, ruido, sonoridad, silencios) → una clase nueva (`202`) |
+| `GET`  | `/chat/status`                  | Estado del modelo de lenguaje local: si Ollama responde y tiene el modelo (`issue`: `disabled`, `unreachable`, `model_missing`) |
+| `GET`  | `/transcriptions/{id}/chat`     | Conversación guardada de la clase (`messages`)               |
+| `POST` | `/transcriptions/{id}/chat`     | Pregunta sobre la clase (`{message}`); la respuesta llega en streaming **NDJSON**: `status`, `start`, `delta`, y al final `done` o `error` (`503 CHAT_UNAVAILABLE` / `CHAT_MODEL_MISSING`, `409 CHAT_BUSY`) |
+| `DELETE` | `/transcriptions/{id}/chat`   | Empieza una conversación nueva (`204`); no toca la transcripción |
 | `GET`  | `/documents/capabilities`       | Formatos y limites del limpiador de marcas invisibles        |
 | `POST` | `/documents/analyze`            | Informe de las marcas de un documento, **sin** modificarlo (`file` + opciones) |
 | `POST` | `/documents/clean`              | Devuelve el documento limpio como descarga; el informe viaja en la cabecera `X-Sanitize-Report` (JSON percent-encoded) y la respuesta es `no-store`. No se guarda nada |
@@ -814,6 +830,72 @@ tramo, de modo que se ordena junto a su clase original.
 
 ---
 
+## Chat con la clase
+
+En el detalle de una clase transcrita aparece el panel **Pregunta a la clase**:
+escribes una pregunta (o pulsas una sugerencia: *Resumen por puntos*, *¿Qué se
+acordó al final?*, *Tareas y fechas*, *Conceptos clave*) y un modelo de lenguaje
+responde usando solo la transcripción de esa clase. La respuesta se escribe
+según se genera, se puede **detener**, y las marcas de tiempo que cita
+(`[12:34]`) son botones que saltan el reproductor a ese instante para
+comprobar lo que dice.
+
+El modelo es **local**: lo sirve [Ollama](https://ollama.com) en tu equipo y la
+transcripción no sale de él. La conversación se guarda con la clase
+(`data/transcripts/<id>/chat.json`), así que sigue ahí al volver y viaja con
+ella a la papelera.
+
+### Puesta en marcha
+
+Ollama no es un paquete de Python: se instala aparte, una vez.
+
+```powershell
+winget install Ollama.Ollama     # o el instalador de https://ollama.com/download
+ollama pull gemma3:4b            # 3,4 GB; el modelo por defecto (CHAT_MODEL)
+```
+
+Ollama queda arrancado en segundo plano. *Ajustes → Chat con la clase* dice si
+la aplicación lo ve y qué modelos hay descargados; si falta algo, el propio
+panel del chat explica qué instalar en lugar de fallar.
+
+`gemma3:4b` cabe en una GPU de 8 GB y se defiende en español. Con más VRAM,
+`gemma3:12b` responde mejor; cualquier modelo de `ollama list` sirve cambiando
+`CHAT_MODEL`.
+
+### Clases largas
+
+Un modelo local lee de una vez lo que cabe en su ventana de contexto
+(`CHAT_CONTEXT_TOKENS`, 16 384 tokens por defecto: unos 40 minutos de clase).
+
+- **La clase cabe**: se le da la transcripción entera, con una marca de tiempo
+  por párrafo.
+- **No cabe** (lo normal en clases de 60-120 min): la **primera** pregunta
+  trocea la clase y el modelo toma notas de cada tramo; el panel muestra el
+  progreso. Las notas se guardan y no se repiten. Cada pregunta lleva esas
+  notas, los fragmentos literales más relacionados con ella (BM25) y el final
+  de la grabación, que es donde se suele acordar algo.
+
+Esa primera pregunta tarda más: medido con `gemma3:4b` en una RTX 5060 de 8 GB,
+alrededor de **un minuto para una clase de 110 minutos** (bastante más en CPU),
+más la carga del modelo si Ollama lo tenía descargado de memoria. Las
+siguientes responden en unos segundos.
+
+### Límites
+
+- Responde con lo que dice la transcripción, pero es un modelo pequeño y
+  **puede equivocarse o inventar**: para lo importante, pulsa la marca de
+  tiempo y escúchalo.
+- En clases largas trabaja sobre notas y fragmentos, no sobre el texto
+  completo: un detalle que no esté en ninguno de los dos puede escapársele.
+- **Comparte la GPU con Whisper.** Con `WHISPER_KEEP_LOADED=true` Whisper ocupa
+  ~3 GB de VRAM en reposo y `gemma3:4b` con 16 384 tokens de contexto unos
+  4 GB (medido): en 8 GB caben los dos, pero justos. Si subes el contexto o el
+  modelo, pon `WHISPER_KEEP_LOADED=false`; y si vas a transcribir justo después
+  de chatear, `CHAT_KEEP_ALIVE=0` libera el modelo al responder.
+- Las respuestas van de una en una (`409 CHAT_BUSY` si ya hay otra en curso).
+
+---
+
 ## Limpiador de documentos
 
 Apartado **independiente** del resto de la aplicación (*Limpiador* en la barra
@@ -938,6 +1020,7 @@ class-transcriber/
 │   │   │   ├── postprocessing/     pipeline (V2: corrección de términos)
 │   │   │   ├── export/             txt, md, json, srt, vtt (vistas profesor/completa)
 │   │   │   ├── subjects/           perfiles de asignatura
+│   │   │   ├── chat/               chat con la clase (proveedor Ollama, contexto, notas, conversacion)
 │   │   │   ├── sanitize/           limpiador de marcas invisibles (tablas, texto, OOXML, ODF, PDF)
 │   │   │   └── jobs/               registro de trabajos, transcripción y operaciones de audio
 │   │   ├── utils/                  marcas de tiempo, nombres de archivo

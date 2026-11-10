@@ -12,6 +12,10 @@ from functools import cached_property
 
 from app.core.config import Settings, get_settings
 from app.services.audio.service import AudioService
+from app.services.chat.base import ChatProvider
+from app.services.chat.ollama import OllamaChatProvider
+from app.services.chat.service import ChatService
+from app.services.chat.store import ChatStore
 from app.services.diarization.assignment import SpeakerAssigner
 from app.services.diarization.base import DiarizationService
 from app.services.diarization.dominant import DominantSpeakerDetector
@@ -178,6 +182,22 @@ class ServiceContainer:
             registry=self.job_registry,
             trash=self.trash_service,
             subjects=self.subjects,
+        )
+
+    # -- Chat sobre la transcripcion ----------------------------------------
+
+    @cached_property
+    def chat_provider(self) -> ChatProvider:
+        return OllamaChatProvider(self.settings)
+
+    @cached_property
+    def chat_service(self) -> ChatService:
+        return ChatService(
+            self.settings,
+            provider=self.chat_provider,
+            store=ChatStore(self.storage_paths),
+            library=self.library_service,
+            repository=self.transcription_repository,
         )
 
 

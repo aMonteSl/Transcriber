@@ -135,6 +135,66 @@ async function requestFile<T>(
   };
 }
 
+/**
+ * POST JSON cuya respuesta llega en streaming como NDJSON (un objeto por línea).
+ *
+ * Lo usa el chat: la respuesta del modelo se pinta según se genera. Los errores
+ * previos al stream (404, 503...) llegan como `ApiError`, igual que en `request`.
+ * Abortar la señal corta la conexión y el servidor deja de generar.
+ */
+async function streamJsonLines<T>(
+  path: string,
+  body: unknown,
+  onItem: (item: T) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(path), jsonInit('POST', body, signal));
+  } catch (cause) {
+    if (signal?.aborted) {
+      throw cause;
+    }
+    throw new ApiError(
+      'No se puede contactar con el servidor. Comprueba que el backend esté arrancado.',
+      0,
+      'NetworkError',
+      cause instanceof Error ? cause.message : null,
+    );
+  }
+
+  if (!response.ok) {
+    throw await toApiError(response);
+  }
+  if (!response.body) {
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const LINE_BREAK = String.fromCharCode(10);
+  let buffer = '';
+  const flush = (line: string) => {
+    if (line.trim()) {
+      onItem(JSON.parse(line) as T);
+    }
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+    let newline = buffer.indexOf(LINE_BREAK);
+    while (newline !== -1) {
+      flush(buffer.slice(0, newline));
+      buffer = buffer.slice(newline + 1);
+      newline = buffer.indexOf(LINE_BREAK);
+    }
+  }
+  flush(buffer + decoder.decode());
+}
+
 function jsonInit(method: string, body: unknown, signal?: AbortSignal): RequestInit {
   return {
     method,
@@ -162,6 +222,9 @@ export const api = {
 
   patchJson: <T>(path: string, body: unknown, signal?: AbortSignal) =>
     request<T>(path, jsonInit('PATCH', body, signal)),
+
+  /** POST JSON con respuesta en streaming NDJSON (ver `streamJsonLines`). */
+  streamJson: streamJsonLines,
 
   /** `delete` es palabra reservada; un 204 resuelve a `undefined`. */
   remove: <T = void>(path: string, signal?: AbortSignal) =>
@@ -219,6 +282,18 @@ export function describeApiError(cause: unknown, fallback: string): string {
       return 'El documento está dañado o no es del formato que indica su extensión.';
     case 'DOCUMENT_SANITIZE_FAILED':
       return 'No se ha podido limpiar el documento.';
+    case 'CHAT_UNAVAILABLE':
+      return 'No se puede contactar con Ollama. Comprueba que está arrancado.';
+    case 'CHAT_MODEL_MISSING':
+      return cause.detail
+        ? `El modelo de lenguaje no está descargado. ${cause.detail}`
+        : 'El modelo de lenguaje no está descargado en Ollama.';
+    case 'CHAT_BUSY':
+      return 'Ya se está generando otra respuesta. Espera a que termine.';
+    case 'CHAT_FAILED':
+      return cause.detail
+        ? `El modelo de lenguaje no ha podido responder (${cause.detail}).`
+        : 'El modelo de lenguaje no ha podido responder.';
     default:
       return cause.message || fallback;
   }

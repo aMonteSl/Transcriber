@@ -264,3 +264,30 @@ class CorruptDocumentError(DocumentSanitizeError):
     """El documento esta danado o no es lo que dice su extension."""
 
     code = "DOCUMENT_CORRUPT"
+
+
+# -- Chat sobre la transcripcion ---------------------------------------------
+
+
+class ChatError(ClassTranscriberError):
+    """El modelo de lenguaje fallo al responder."""
+
+    code = "CHAT_FAILED"
+
+
+class ChatUnavailableError(ChatError):
+    """El chat esta desactivado o no se puede contactar con Ollama."""
+
+    code = "CHAT_UNAVAILABLE"
+
+
+class ChatModelMissingError(ChatError):
+    """Ollama responde pero el modelo configurado no esta descargado."""
+
+    code = "CHAT_MODEL_MISSING"
+
+
+class ChatBusyError(ChatError):
+    """Ya se esta generando otra respuesta (un unico modelo, una unica GPU)."""
+
+    code = "CHAT_BUSY"

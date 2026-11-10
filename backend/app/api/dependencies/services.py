@@ -9,6 +9,7 @@ from fastapi import Depends, Request
 from app.core.config import Settings
 from app.core.container import ServiceContainer
 from app.services.audio.service import AudioService
+from app.services.chat.service import ChatService
 from app.services.diarization.base import DiarizationService
 from app.services.export.service import ExportService
 from app.services.hardware.detector import HardwareDetector
@@ -126,6 +127,12 @@ def get_audio_edit_workflow(
     return container.audio_edit_workflow
 
 
+def get_chat_service(
+    container: Annotated[ServiceContainer, Depends(get_container)],
+) -> ChatService:
+    return container.chat_service
+
+
 SettingsDep = Annotated[Settings, Depends(get_settings_dep)]
 HardwareDetectorDep = Annotated[HardwareDetector, Depends(get_hardware_detector)]
 CleanupServiceDep = Annotated[CleanupService, Depends(get_cleanup_service)]
@@ -144,3 +151,4 @@ LibraryServiceDep = Annotated[LibraryService, Depends(get_library_service)]
 RecordingIntakeDep = Annotated[RecordingIntakeService, Depends(get_recording_intake)]
 AudioEditWorkflowDep = Annotated[AudioEditWorkflow, Depends(get_audio_edit_workflow)]
 DocumentSanitizerDep = Annotated[DocumentSanitizer, Depends(get_document_sanitizer)]
+ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]

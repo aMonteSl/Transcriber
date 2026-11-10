@@ -170,6 +170,27 @@ class Settings(BaseSettings):
     # Valor por defecto de "priorizar solo la voz principal" en la interfaz.
     professor_only_default: bool = True
 
+    # -- Chat sobre la transcripcion (opcional) ------------------------------
+    # Un modelo de lenguaje LOCAL servido por Ollama responde preguntas sobre
+    # la clase. Nada sale del equipo. Requiere tener Ollama arrancado y el
+    # modelo descargado (`ollama pull <CHAT_MODEL>`).
+    chat_enabled: bool = True
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    chat_model: str = "gemma3:4b"
+    # Ventana de contexto que se pide a Ollama (tokens). Mas contexto = mas
+    # clase leida de una vez, pero mas VRAM. Una clase que no cabe se resume
+    # por tramos una vez y se guarda (ver services/chat/service.py).
+    chat_context_tokens: int = Field(default=16_384, ge=2048)
+    chat_max_response_tokens: int = Field(default=1024, ge=128)
+    chat_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    # Mensajes anteriores de la conversacion que se reenvian al modelo.
+    chat_history_messages: int = Field(default=8, ge=0)
+    # Tiempo que Ollama mantiene el modelo en memoria tras responder.
+    chat_keep_alive: str = "10m"
+    # Espera maxima entre fragmentos de la respuesta (cargar el modelo y leer
+    # una clase larga en CPU puede tardar minutos).
+    chat_request_timeout_seconds: float = Field(default=600.0, gt=0.0)
+
     # -- Deteccion de hardware ----------------------------------------------
     # nvidia-smi solo se usa para obtener el NOMBRE de la GPU; su ausencia
     # jamas impide transcribir (ver services/hardware/detector.py).
@@ -221,6 +242,11 @@ class Settings(BaseSettings):
     @classmethod
     def _normalise_extensions(cls, value: list[str]) -> list[str]:
         return [ext if ext.startswith(".") else f".{ext}" for ext in (e.lower() for e in value)]
+
+    @field_validator("ollama_base_url")
+    @classmethod
+    def _strip_base_url(cls, value: str) -> str:
+        return value.strip().rstrip("/")
 
     @field_validator("transcription_language", mode="before")
     @classmethod

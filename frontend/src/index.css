@@ -9,6 +9,7 @@
  *   components.css  piezas reutilizables (panel, botón, campo, insignia...)
  *   app.css         estructura: barra lateral, biblioteca, detalle, reproductor
  *   operations.css  forma de onda, editores de cortes/tramos, productos, bandeja
+ *   chat.css        chat con la clase (mensajes, sugerencias, redactor)
  */
 
 @import './styles/tokens.css';
@@ -16,3 +17,4 @@
 @import './styles/components.css';
 @import './styles/app.css';
 @import './styles/operations.css';
+@import './styles/chat.css';

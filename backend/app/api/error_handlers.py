@@ -13,6 +13,10 @@ from app.core.exceptions import (
     AudioEditBusyError,
     AudioProcessingError,
     AudioStreamBusyError,
+    ChatBusyError,
+    ChatError,
+    ChatModelMissingError,
+    ChatUnavailableError,
     ClassTranscriberError,
     CorruptDocumentError,
     DiarizationError,
@@ -86,6 +90,10 @@ _STATUS_BY_EXCEPTION: dict[type[ClassTranscriberError], int] = {
     DocumentTooLargeError: 413,  # Content Too Large
     CorruptDocumentError: 422,  # Unprocessable Content
     DocumentSanitizeError: status.HTTP_500_INTERNAL_SERVER_ERROR,
+    ChatUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
+    ChatModelMissingError: status.HTTP_503_SERVICE_UNAVAILABLE,
+    ChatBusyError: status.HTTP_409_CONFLICT,
+    ChatError: status.HTTP_502_BAD_GATEWAY,
 }
 
 

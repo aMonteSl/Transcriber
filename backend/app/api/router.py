@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.routes import (
+    chat,
     documents,
     health,
     jobs,
@@ -25,4 +26,5 @@ def build_api_router(prefix: str) -> APIRouter:
     router.include_router(operations.router)
     router.include_router(trash.router)
     router.include_router(documents.router)
+    router.include_router(chat.router)
     return router

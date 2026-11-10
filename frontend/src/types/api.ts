@@ -589,3 +589,46 @@ export interface CleanedDocument {
   filename: string;
   report: SanitizeReport;
 }
+
+// -- Chat sobre la transcripción ---------------------------------------------
+
+export type ChatRole = 'user' | 'assistant';
+
+export interface ChatMessage {
+  id: string;
+  role: ChatRole;
+  content: string;
+  created_at: string;
+  /** Modelo que generó la respuesta (solo en mensajes del asistente). */
+  model: string | null;
+  /** La respuesta se cortó: el usuario la detuvo o falló a medias. */
+  interrupted: boolean;
+}
+
+export interface ChatConversation {
+  messages: ChatMessage[];
+}
+
+export type ChatIssue = 'disabled' | 'unreachable' | 'model_missing';
+
+/** Estado del modelo de lenguaje local (Ollama). */
+export interface ChatStatus {
+  enabled: boolean;
+  available: boolean;
+  provider: string;
+  base_url: string;
+  model: string;
+  model_installed: boolean;
+  installed_models: string[];
+  issue: ChatIssue | null;
+  detail: string | null;
+  context_tokens: number;
+}
+
+/** Eventos del stream NDJSON de una respuesta (ver `api/routes/chat.py`). */
+export type ChatEvent =
+  | { type: 'status'; stage: string; current: number; total: number; message: string }
+  | { type: 'start'; mode: 'full' | 'digest'; model: string }
+  | { type: 'delta'; text: string }
+  | { type: 'done'; user_message: ChatMessage; message: ChatMessage | null }
+  | { type: 'error'; error: string; message: string; detail: string | null; saved: boolean };
