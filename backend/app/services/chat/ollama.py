@@ -104,16 +104,21 @@ class OllamaChatProvider(ChatProvider):
         messages: Sequence[PromptMessage],
         *,
         max_tokens: int,
+        context_tokens: int | None = None,
     ) -> AsyncIterator[str]:
         payload = {
             "model": self.model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": True,
             "keep_alive": self._settings.chat_keep_alive,
+            # Los modelos que «razonan» (qwen3.5...) lo hacen por defecto, y en
+            # una clase larga gastan la respuesta entera en pensar. Medido:
+            # 192 s sin llegar a contestar, frente a ~25 s sin razonar.
+            "think": self._settings.chat_think,
             "options": {
                 # Sin esto Ollama usa su ventana por defecto (pequena) y recorta
                 # el principio del prompt en silencio: la clase desapareceria.
-                "num_ctx": self._settings.chat_context_tokens,
+                "num_ctx": context_tokens or self._settings.chat_context_tokens,
                 "num_predict": max_tokens,
                 "temperature": self._settings.chat_temperature,
             },

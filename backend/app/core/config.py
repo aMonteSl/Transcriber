@@ -176,12 +176,18 @@ class Settings(BaseSettings):
     # modelo descargado (`ollama pull <CHAT_MODEL>`).
     chat_enabled: bool = True
     ollama_base_url: str = "http://127.0.0.1:11434"
-    chat_model: str = "gemma3:4b"
-    # Ventana de contexto que se pide a Ollama (tokens). Mas contexto = mas
-    # clase leida de una vez, pero mas VRAM. Una clase que no cabe se resume
-    # por tramos una vez y se guarda (ver services/chat/service.py).
-    chat_context_tokens: int = Field(default=16_384, ge=2048)
-    chat_max_response_tokens: int = Field(default=1024, ge=128)
+    # qwen3.5:9b es el mas preciso de los probados en una GPU de 8 GB; gemma3:4b
+    # responde 3-4 veces mas rapido pero rellena e inventa mas en las listas.
+    chat_model: str = "qwen3.5:9b"
+    # Modo de razonamiento de los modelos que lo tienen. Desactivado: con una
+    # clase entera en el contexto gasta la respuesta en pensar.
+    chat_think: bool = False
+    # Ventana de contexto MAXIMA que se pide a Ollama (tokens). Para cada clase
+    # se usa la mas pequena en la que cabe entera (8k, 16k, 32k, 64k...), porque
+    # el contexto cuesta VRAM. 65536 ~ 4 horas de clase; lo que no quepa ni asi
+    # se resume por tramos (ver services/chat/service.py).
+    chat_context_tokens: int = Field(default=65_536, ge=2048)
+    chat_max_response_tokens: int = Field(default=1536, ge=128)
     chat_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     # Mensajes anteriores de la conversacion que se reenvian al modelo.
     chat_history_messages: int = Field(default=8, ge=0)

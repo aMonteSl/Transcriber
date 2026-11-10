@@ -17,8 +17,7 @@ de informática, telecomunicaciones, IA/ML, redes y programación.
   el navegador sincronizada con el texto.
 - **Chat con la clase** (opcional): un modelo de lenguaje **local** (Ollama)
   responde preguntas sobre la transcripción — resumen por puntos, qué se acordó
-  al final, tareas y fechas — citando el minuto en que se dijo. Nada sale del
-  equipo.
+  al final, tareas y fechas — después de leerla entera. Nada sale del equipo.
 - Backend FastAPI + frontend React/TypeScript, con arquitectura por capas para
   poder cambiar de motor de transcripción sin reescribir la aplicación.
 
@@ -210,7 +209,7 @@ está en **[docs/architecture.md](docs/architecture.md)**.
 | Node.js   | 20 o superior     | Probado con 24                                          |
 | FFmpeg    | 6 o superior      | Obligatorio: sin él no se puede procesar audio          |
 | GPU CUDA  | Opcional          | NVIDIA con drivers recientes; sin ella se usa CPU       |
-| Ollama    | Opcional          | Solo para el [chat con la clase](#chat-con-la-clase); modelo `gemma3:4b` (3,4 GB) |
+| Ollama    | Opcional          | Solo para el [chat con la clase](#chat-con-la-clase); modelo `qwen3.5:9b` (6,6 GB) |
 
 ### Python
 
@@ -402,9 +401,10 @@ Variables principales:
 | `TRASH_RETENTION_DAYS`         | `30`             | Días hasta purgar la papelera al arrancar (`0` = solo a mano) |
 | `CHAT_ENABLED`                 | `true`           | Activa el chat con la clase (necesita Ollama; ver [Chat con la clase](#chat-con-la-clase)) |
 | `OLLAMA_BASE_URL`              | `http://127.0.0.1:11434` | Dónde escucha Ollama                                |
-| `CHAT_MODEL`                   | `gemma3:4b`      | Modelo de Ollama que responde (cualquiera de `ollama list`) |
-| `CHAT_CONTEXT_TOKENS`          | `16384`          | Ventana de contexto pedida a Ollama; más contexto = más clase leída literal, y más VRAM |
-| `CHAT_MAX_RESPONSE_TOKENS`     | `1024`           | Longitud máxima de cada respuesta                           |
+| `CHAT_MODEL`                   | `qwen3.5:9b`     | Modelo de Ollama que responde (cualquiera de `ollama list`) |
+| `CHAT_THINK`                   | `false`          | Modo de razonamiento de los modelos que lo tienen; desactivado porque con una clase entera no llega a responder |
+| `CHAT_CONTEXT_TOKENS`          | `65536`          | Ventana de contexto **máxima**; para cada clase se pide la más pequeña en la que cabe entera (8k, 16k, 32k, 64k) |
+| `CHAT_MAX_RESPONSE_TOKENS`     | `1536`           | Longitud máxima de cada respuesta                           |
 | `CHAT_KEEP_ALIVE`              | `10m`            | Tiempo que Ollama mantiene el modelo en memoria tras responder (`0` = lo descarga al acabar) |
 | `SANITIZE_MAX_SIZE_MB`         | `25`             | Tamaño máximo del documento en el limpiador de marcas invisibles |
 | `SANITIZE_MAX_ZIP_ENTRIES`     | `2000`           | Partes internas máximas de un `.docx`/`.odt` (defensa contra ZIP maliciosos) |
@@ -835,10 +835,12 @@ tramo, de modo que se ordena junto a su clase original.
 En el detalle de una clase transcrita aparece el panel **Pregunta a la clase**:
 escribes una pregunta (o pulsas una sugerencia: *Resumen por puntos*, *¿Qué se
 acordó al final?*, *Tareas y fechas*, *Conceptos clave*) y un modelo de lenguaje
-responde usando solo la transcripción de esa clase. La respuesta se escribe
-según se genera, se puede **detener**, y las marcas de tiempo que cita
-(`[12:34]`) son botones que saltan el reproductor a ese instante para
-comprobar lo que dice.
+responde usando solo la transcripción de esa clase, que lee entera. Responde
+con sus palabras y, si le pides varias cosas (tareas, tickets, acuerdos), con
+una lista numerada. La respuesta se escribe según se genera y se puede
+**detener**. No llena la respuesta de minutos: si quieres saber cuándo se dijo
+algo, pregúntaselo («¿en qué minuto se habla de…?») y la marca de tiempo que dé
+(`[12:34]`) es un botón que salta el reproductor a ese instante.
 
 El modelo es **local**: lo sirve [Ollama](https://ollama.com) en tu equipo y la
 transcripción no sale de él. La conversación se guarda con la clase
@@ -851,47 +853,63 @@ Ollama no es un paquete de Python: se instala aparte, una vez.
 
 ```powershell
 winget install Ollama.Ollama     # o el instalador de https://ollama.com/download
-ollama pull gemma3:4b            # 3,4 GB; el modelo por defecto (CHAT_MODEL)
+ollama pull qwen3.5:9b           # 6,6 GB; el modelo por defecto (CHAT_MODEL)
 ```
 
 Ollama queda arrancado en segundo plano. *Ajustes → Chat con la clase* dice si
 la aplicación lo ve y qué modelos hay descargados; si falta algo, el propio
 panel del chat explica qué instalar en lugar de fallar.
 
-`gemma3:4b` cabe en una GPU de 8 GB y se defiende en español. Con más VRAM,
-`gemma3:12b` responde mejor; cualquier modelo de `ollama list` sirve cambiando
-`CHAT_MODEL`.
+Cualquier modelo de `ollama list` sirve cambiando `CHAT_MODEL`. Comparados con
+la misma reunión de 56 minutos y la pregunta «¿qué tickets tenemos que crear?»
+en una RTX 5060 de 8 GB:
 
-### Clases largas
+| Modelo        | Disco  | VRAM (32k) | Respuesta | Qué tal responde |
+| ------------- | ------ | ---------- | --------- | ---------------- |
+| `qwen3.5:9b`  | 6,6 GB | ~6,3 GB, 24 % en CPU | ~25-35 s | Saca los tickets que de verdad se pidieron, con su explicación; se deja alguno |
+| `gemma3:4b`   | 3,4 GB | ~4,3 GB, todo en GPU | ~5-20 s  | Buen formato, pero rellena con tickets que nadie pidió y se deja varios |
 
-Un modelo local lee de una vez lo que cabe en su ventana de contexto
-(`CHAT_CONTEXT_TOKENS`, 16 384 tokens por defecto: unos 40 minutos de clase).
+`qwen3.5:9b` es el valor por defecto. Si prefieres rapidez a precisión,
+`ollama pull gemma3:4b` y `CHAT_MODEL=gemma3:4b`.
 
-- **La clase cabe**: se le da la transcripción entera, con una marca de tiempo
-  por párrafo.
-- **No cabe** (lo normal en clases de 60-120 min): la **primera** pregunta
-  trocea la clase y el modelo toma notas de cada tramo; el panel muestra el
-  progreso. Las notas se guardan y no se repiten. Cada pregunta lleva esas
-  notas, los fragmentos literales más relacionados con ella (BM25) y el final
-  de la grabación, que es donde se suele acordar algo.
+### Cómo lee la clase
 
-Esa primera pregunta tarda más: medido con `gemma3:4b` en una RTX 5060 de 8 GB,
-alrededor de **un minuto para una clase de 110 minutos** (bastante más en CPU),
-más la carga del modelo si Ollama lo tenía descargado de memoria. Las
-siguientes responden en unos segundos.
+El modelo recibe la **transcripción completa** (un párrafo por minuto, con su
+marca de tiempo) y la pregunta. Para cada clase se pide a Ollama la ventana de
+contexto más pequeña en la que cabe entera, hasta `CHAT_CONTEXT_TOKENS`, porque
+el contexto cuesta VRAM. Tiempo hasta tener la respuesta completa, medido en
+una RTX 5060 de 8 GB:
+
+| Grabación          | Ventana | `qwen3.5:9b`                  | `gemma3:4b`       |
+| ------------------ | ------- | ----------------------------- | ----------------- |
+| Reunión de 56 min  | 32k     | ~30 s (24 % del modelo en CPU) | ~15-20 s (4,3 GB) |
+| Clase de 111 min   | 32k     | ~30-35 s                      | ~25 s (4,3 GB)    |
+| Clase de 261 min   | 64k     | ~2 min (37 % en CPU)          | ~30-40 s (5,0 GB) |
+
+Con `gemma3:4b` la primera pregunta de cada clase es la lenta y las siguientes
+tardan pocos segundos; con `qwen3.5:9b` casi todo el tiempo se va en escribir
+la respuesta (~20 tokens/s), así que todas tardan parecido. Si Ollama tenía el
+modelo descargado de memoria, o cambia de ventana, se suma la carga del modelo.
+
+Solo si una grabación no cabe ni en la ventana máxima (muchas horas, o un
+`CHAT_CONTEXT_TOKENS` pequeño por falta de VRAM) se recurre al plan B: la
+primera pregunta trocea la clase y el modelo toma notas de cada tramo (el panel
+muestra el progreso), se guardan, y cada pregunta lleva esas notas más los
+fragmentos literales más relacionados con ella. **Da respuestas claramente
+peores** que leerla entera: la primera versión del chat funcionaba así para
+casi todo y respondía copiando trozos de la transcripción.
 
 ### Límites
 
-- Responde con lo que dice la transcripción, pero es un modelo pequeño y
-  **puede equivocarse o inventar**: para lo importante, pulsa la marca de
-  tiempo y escúchalo.
-- En clases largas trabaja sobre notas y fragmentos, no sobre el texto
-  completo: un detalle que no esté en ninguno de los dos puede escapársele.
-- **Comparte la GPU con Whisper.** Con `WHISPER_KEEP_LOADED=true` Whisper ocupa
-  ~3 GB de VRAM en reposo y `gemma3:4b` con 16 384 tokens de contexto unos
-  4 GB (medido): en 8 GB caben los dos, pero justos. Si subes el contexto o el
-  modelo, pon `WHISPER_KEEP_LOADED=false`; y si vas a transcribir justo después
-  de chatear, `CHAT_KEEP_ALIVE=0` libera el modelo al responder.
+- Sigue siendo un modelo local de tamaño medio: en listas de tareas o tickets
+  **puede dejarse alguna cosa o añadir algo que solo se comentó**. Úsalo como
+  borrador y contrástalo con la transcripción.
+- **No cabe en la GPU junto a Whisper.** Antes de responder, el chat descarga
+  Whisper si estaba residente y no hay ninguna transcripción en curso (la
+  siguiente transcripción tarda ~10 s más en arrancar). Al revés no es
+  automático: si vas a transcribir justo después de chatear, el modelo del chat
+  sigue en memoria `CHAT_KEEP_ALIVE` (10 min); con `CHAT_KEEP_ALIVE=0` se
+  libera al responder.
 - Las respuestas van de una en una (`409 CHAT_BUSY` si ya hay otra en curso).
 
 ---

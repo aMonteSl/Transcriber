@@ -53,6 +53,8 @@ class FakeChatProvider(ChatProvider):
         self.installed = installed
         self.fail_after = fail_after
         self.calls: list[list[PromptMessage]] = []
+        #: Ventana de contexto pedida en cada llamada.
+        self.contexts: list[int | None] = []
 
     @property
     def model(self) -> str:
@@ -68,9 +70,14 @@ class FakeChatProvider(ChatProvider):
         )
 
     async def stream(
-        self, messages: Sequence[PromptMessage], *, max_tokens: int
+        self,
+        messages: Sequence[PromptMessage],
+        *,
+        max_tokens: int,
+        context_tokens: int | None = None,
     ) -> AsyncIterator[str]:
         self.calls.append(list(messages))
+        self.contexts.append(context_tokens)
         if messages[0].content.startswith("Tomas notas"):
             yield "Aqui tienes las notas:\n"
             yield f"- [00:00] notas del tramo {len(self.note_calls)}"
@@ -254,8 +261,33 @@ async def test_short_class_goes_whole_into_the_prompt(chat_container: ServiceCon
     assert prompt[0].role == "system"
     assert "[12:04] Profesor: Ahora vamos a estudiar gradient descent." in prompt[0].content
     assert "Título: Clase 03 - Redes neuronales" in prompt[0].content
-    assert prompt[-1].role == "user"
-    assert prompt[-1].content.startswith("¿Qué se acordó al final?\n\n(Responde solo")
+    # La pregunta va sola: con material pegado, un modelo pequeno lo copia.
+    assert prompt[-1] == PromptMessage("user", "¿Qué se acordó al final?")
+    # Una clase corta pide la ventana mas pequena, no la maxima.
+    assert provider.contexts == [8192]
+
+
+async def test_context_window_grows_with_the_class(settings: Settings) -> None:
+    settings.ensure_directories()
+    container = build_container(settings)
+    repository = container.transcription_repository
+    repository.save(long_transcription("dos-horas"))
+    repository.save(long_transcription("seis-horas", minutes=360))
+    provider = FakeChatProvider()
+    service = install_provider(container, provider)
+
+    two_hours = await ask(service, "dos-horas", "Resumen")
+    six_hours = await ask(service, "seis-horas", "Resumen")
+
+    # Dos horas caben enteras en 32k: el modelo lee toda la transcripcion.
+    assert next(e for e in two_hours if e["type"] == "start")["mode"] == "full"
+    assert provider.contexts[0] == 32_768
+    assert "la practica se entrega el viernes" in provider.answer_calls[0][0].content
+    assert sum(estimate_tokens(m.content) for m in provider.answer_calls[0]) < 32_768
+    # Seis horas necesitan 64k y siguen leyendose enteras, sin notas.
+    assert next(e for e in six_hours if e["type"] == "start")["mode"] == "full"
+    assert provider.contexts[-1] == 65_536
+    assert provider.note_calls == []
 
 
 async def test_conversation_is_saved_next_to_the_transcription(
@@ -321,10 +353,11 @@ async def test_long_class_is_digested_once_and_reused(settings: Settings) -> Non
     assert "notas del tramo" in prompt[0].content
     assert "Aqui tienes las notas" not in prompt[0].content  # sin la frase de cortesia
     assert "palabras como máximo" in provider.note_calls[0][-1].content
-    question = prompt[-1].content
-    assert "Dijkstra" in question  # fragmento encontrado por la pregunta
-    assert "la practica se entrega el viernes" in question  # final de la grabacion
-    assert "Pregunta: ¿Qué algoritmo usa OSPF?\n\n(Responde solo" in question
+    material = prompt[0].content
+    assert "Dijkstra" in material  # fragmento encontrado por la pregunta
+    assert "la practica se entrega el viernes" in material  # final de la grabacion
+    assert prompt[-1] == PromptMessage("user", "¿Qué algoritmo usa OSPF?")
+    assert set(provider.contexts) == {4096}  # misma ventana en notas y respuesta
     # Nada de lo enviado desborda la ventana de contexto.
     assert sum(estimate_tokens(m.content) for m in prompt) < 4096
 
@@ -376,6 +409,32 @@ async def test_stopping_the_stream_saves_what_was_generated(
     assert saved[-1].content == "Se acordo" and saved[-1].interrupted is True
     # El modelo queda libre para la siguiente pregunta.
     assert (await ask(service, "abc", "Otra"))[-1]["type"] == "done"
+
+
+class _FakeWhisper:
+    def __init__(self) -> None:
+        self.released = 0
+
+    def release(self) -> None:
+        self.released += 1
+
+
+async def test_answering_frees_whisper_unless_a_job_is_running(
+    chat_container: ServiceContainer,
+) -> None:
+    whisper = _FakeWhisper()
+    chat_container.__dict__["transcription_service"] = whisper
+    chat_container.transcription_repository.save(make_transcription("abc"))
+    service = install_provider(chat_container, FakeChatProvider())
+
+    await ask(service, "abc", "Pregunta")
+    assert whisper.released == 1  # el modelo del chat no cabe en la GPU junto a Whisper
+
+    chat_container.transcription_workflow.create_job(
+        target_id="abc", filename="clase03.m4a", title="Clase", subject=None, lecture=None
+    )
+    await ask(service, "abc", "Otra pregunta")
+    assert whisper.released == 1  # hay una transcripcion en cola: Whisper se queda
 
 
 async def test_only_one_answer_at_a_time(chat_container: ServiceContainer) -> None:

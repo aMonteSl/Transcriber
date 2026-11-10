@@ -4,7 +4,8 @@
  *
  * - Sugerencias de un toque para lo habitual (resumen, acuerdos, tareas).
  * - La respuesta se pinta según se genera y se puede detener.
- * - Las marcas de tiempo de la respuesta saltan el reproductor a ese instante.
+ * - Si se le pregunta cuándo se dijo algo, la marca de tiempo de la respuesta
+ *   salta el reproductor a ese instante.
  * - Si Ollama no está listo, el panel explica qué falta en lugar de fallar.
  */
 
@@ -45,7 +46,7 @@ const SUGGESTIONS: { label: string; question: string }[] = [
 
 /** Qué falta para poder chatear y cómo arreglarlo. */
 function SetupHelp({ status, onRecheck }: { status: ChatStatus | null; onRecheck: () => void }) {
-  const model = status?.model ?? 'gemma3:4b';
+  const model = status?.model ?? 'qwen3.5:9b';
   return (
     <div className="chat__setup">
       {status === null && (
@@ -285,8 +286,9 @@ export function ChatPanel({ recordingId, onSeek }: ChatPanelProps) {
 
       {available && (
         <p className="field__hint">
-          Responde solo con lo que dice la transcripción, pero puede equivocarse: comprueba lo
-          importante pulsando la marca de tiempo.
+          Lee la transcripción entera antes de responder, pero es un modelo pequeño y puede
+          equivocarse: contrasta lo importante. Si quieres saber cuándo se dijo algo, pregúntale
+          «¿en qué minuto…?».
         </p>
       )}
 

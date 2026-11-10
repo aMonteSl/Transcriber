@@ -22,10 +22,11 @@ from dataclasses import dataclass
 
 from app.models.transcription import SpeakerRole, Transcription, TranscriptionSegment
 
-#: Caracteres por token, estimados por lo bajo: el espanol ronda 3,5-4 con los
-#: tokenizadores habituales. Pasarse de prudente solo desaprovecha contexto;
-#: quedarse corto hace que Ollama recorte el prompt en silencio.
-CHARS_PER_TOKEN = 3.0
+#: Caracteres por token, estimados por lo bajo. Medido con gemma3:4b sobre
+#: transcripciones reales en espanol: entre 3,9 y 4,4. Pasarse de prudente solo
+#: desaprovecha contexto; quedarse corto hace que Ollama recorte el prompt en
+#: silencio, y lo que recorta es el principio de la clase.
+CHARS_PER_TOKEN = 3.6
 
 _PASSAGE_SECONDS = 60.0
 _PASSAGE_MAX_CHARS = 1500

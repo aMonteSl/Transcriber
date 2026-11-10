@@ -198,7 +198,21 @@ class ServiceContainer:
             store=ChatStore(self.storage_paths),
             library=self.library_service,
             repository=self.transcription_repository,
+            make_room=self._free_gpu_for_chat,
         )
+
+    def _free_gpu_for_chat(self) -> None:
+        """Descarga Whisper si esta residente y nadie lo usa.
+
+        Whisper (~3 GB) y el modelo del chat no caben juntos en una GPU de
+        8 GB: Ollama acabaria ejecutando parte del modelo en CPU. Recargar
+        Whisper en la siguiente transcripcion cuesta ~10 s; se respeta un
+        trabajo en curso.
+        """
+        if any(not job.is_terminal for job in self.job_registry.list()):
+            return
+        self.transcription_service.release()
+        self.model_lifecycle.free_gpu_memory("chat con la clase")
 
 
 def build_container(settings: Settings | None = None) -> ServiceContainer:

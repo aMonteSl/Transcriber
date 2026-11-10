@@ -1,15 +1,18 @@
 """Chat sobre la transcripcion de una clase.
 
-Como se le da la clase al modelo depende de si cabe en su ventana de contexto:
+El modelo lee la transcripcion **entera** siempre que quepa: es lo que da
+respuestas utiles. Para cada pregunta se pide a Ollama la ventana de contexto
+mas pequena en la que cabe la clase (8k, 16k, 32k, 64k... hasta
+`CHAT_CONTEXT_TOKENS`), porque el contexto cuesta VRAM.
 
-- **Cabe** (`full`): la transcripcion entera va en el mensaje de sistema. El
-  prefijo es identico en cada pregunta, asi que Ollama reutiliza lo ya leido y
-  las preguntas siguientes responden rapido.
-- **No cabe** (`digest`): la primera vez se trocea la clase en tramos y el
-  modelo toma notas de cada uno; las notas se guardan en `chat.json` y no se
-  repiten. Cada pregunta lleva esas notas, los fragmentos literales mas
-  relacionados (BM25) y el final de la grabacion, que es donde se suele
-  acordar algo.
+- **Cabe** (`full`, lo normal): la transcripcion entera va en el mensaje de
+  sistema. El prefijo es identico en cada pregunta, asi que Ollama reutiliza
+  lo ya leido y las preguntas siguientes responden en segundos.
+- **No cabe ni en la ventana maxima** (`digest`, grabaciones de muchas horas o
+  ventanas pequenas): la primera vez se trocea la clase en tramos y el modelo
+  toma notas de cada uno; las notas se guardan en `chat.json` y no se repiten.
+  Cada pregunta lleva esas notas, los fragmentos literales mas relacionados
+  (BM25) y el final de la grabacion. Es claramente peor que leerla entera.
 
 La respuesta se emite como eventos (`status`, `start`, `delta`, `done`,
 `error`) que la ruta convierte en NDJSON. Si el cliente corta, se guarda lo
@@ -20,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,6 +71,11 @@ ChatEvent = dict[str, Any]
 
 #: Tokens reservados para las reglas, la cabecera y los envoltorios del prompt.
 _PROMPT_OVERHEAD_TOKENS = 700
+_HISTORY_MAX_TOKENS = 3000
+#: Ventanas de contexto que se prueban, de menor a mayor, hasta
+#: `CHAT_CONTEXT_TOKENS`. Medido con gemma3:4b: 16k ~4,0 GB de VRAM, 32k ~4,3 GB,
+#: 64k ~5,0 GB.
+_CONTEXT_STEPS = (8192, 16_384, 32_768, 65_536, 131_072)
 #: ~15 minutos de clase por tramo: mas largo y las notas pierden detalle.
 _SECTION_MAX_TOKENS = 4000
 _NOTES_MAX_TOKENS = 500
@@ -89,6 +97,8 @@ class PreparedQuestion:
 
 @dataclass(frozen=True)
 class _Budget:
+    #: Ventana de contexto que se pide a Ollama para esta pregunta.
+    context: int
     answer: int
     history: int
     transcript: int
@@ -105,12 +115,15 @@ class ChatService:
         store: ChatStore,
         library: LibraryService,
         repository: TranscriptionRepository,
+        make_room: Callable[[], None] | None = None,
     ) -> None:
         self._settings = settings
         self._provider = provider
         self._store = store
         self._library = library
         self._repository = repository
+        #: Libera la GPU de otros modelos (Whisper residente) antes de responder.
+        self._make_room = make_room
         # Un unico modelo en una unica GPU: las respuestas van de una en una.
         self._lock = asyncio.Lock()
 
@@ -199,6 +212,8 @@ class ChatService:
             completed = False
             failure: ClassTranscriberError | None = None
             saved: ChatMessage | None = None
+            if self._make_room is not None:
+                self._make_room()
             try:
                 async for event in self._generate(prepared, parts):
                     yield event
@@ -256,12 +271,29 @@ class ChatService:
 
     # -- Construccion del prompt --------------------------------------------
 
-    def _budget(self) -> _Budget:
-        context = self._settings.chat_context_tokens
+    def _budget(self, context: int) -> _Budget:
         answer = min(self._settings.chat_max_response_tokens, context // 4)
-        history = context * 15 // 100
+        history = min(context * 15 // 100, _HISTORY_MAX_TOKENS)
         transcript = max(512, context - answer - history - _PROMPT_OVERHEAD_TOKENS)
-        return _Budget(answer=answer, history=history, transcript=transcript)
+        return _Budget(context=context, answer=answer, history=history, transcript=transcript)
+
+    def _context_sizes(self) -> list[int]:
+        """Ventanas que se pueden pedir a Ollama, de menor a mayor."""
+        limit = self._settings.chat_context_tokens
+        return [*(size for size in _CONTEXT_STEPS if size < limit), limit]
+
+    def _plan(self, transcript_tokens: int) -> tuple[str, _Budget]:
+        """Modo y presupuesto: la ventana mas pequena en la que la clase cabe entera.
+
+        Se pide solo el contexto que hace falta porque cuesta VRAM y tiempo de
+        carga. Si no cabe ni en la mayor, se trabaja con notas (`digest`).
+        """
+        budget = self._budget(self._settings.chat_context_tokens)
+        for size in self._context_sizes():
+            budget = self._budget(size)
+            if transcript_tokens <= budget.transcript:
+                return "full", budget
+        return "digest", budget
 
     async def _generate(
         self, prepared: PreparedQuestion, parts: list[str]
@@ -271,16 +303,13 @@ class ChatService:
         if not passages:
             raise ChatError("La transcripcion de esta clase esta vacia.")
 
-        budget = self._budget()
+        mode, budget = self._plan(total_tokens(passages))
         conversation = self._store.load(prepared.recording_id)
         history = self._history(conversation.messages, budget.history)
 
-        if total_tokens(passages) <= budget.transcript:
-            mode = "full"
+        if mode == "full":
             system = prompts.system_with_transcript(transcription, render(passages))
-            question = prompts.question_alone(prepared.question)
         else:
-            mode = "digest"
             digest: ChatDigest | None = None
             async for item in self._ensure_digest(prepared, conversation, passages, budget):
                 if isinstance(item, ChatDigest):
@@ -289,29 +318,32 @@ class ChatService:
                     yield item
             assert digest is not None
             notes = _render_notes(digest)
-            system = prompts.system_with_notes(transcription, notes)
             fragments = self._fragments(
                 passages,
                 prepared.question,
                 history,
                 max_tokens=budget.transcript - estimate_tokens(notes),
             )
-            question = prompts.question_with_fragments(prepared.question, fragments)
+            system = prompts.system_with_notes(transcription, notes, fragments)
 
+        # La pregunta va sola: con material pegado, un modelo pequeno lo copia.
         messages = [
             PromptMessage("system", system),
             *history,
-            PromptMessage("user", question),
+            PromptMessage("user", prepared.question),
         ]
         logger.info(
-            "Chat de %s: modo=%s, ~%d tokens de prompt, %d mensajes previos",
+            "Chat de %s: modo=%s, contexto=%d, ~%d tokens de prompt, %d mensajes previos",
             prepared.recording_id,
             mode,
+            budget.context,
             sum(estimate_tokens(m.content) for m in messages),
             len(history),
         )
         yield {"type": "start", "mode": mode, "model": self._provider.model}
-        async for fragment in self._provider.stream(messages, max_tokens=budget.answer):
+        async for fragment in self._provider.stream(
+            messages, max_tokens=budget.answer, context_tokens=budget.context
+        ):
             parts.append(fragment)
             yield {"type": "delta", "text": fragment}
 
@@ -419,6 +451,9 @@ class ChatService:
                     ),
                 ],
                 max_tokens=note_tokens * 5 // 4,
+                # La misma ventana que la respuesta final: cambiarla obliga a
+                # Ollama a recargar el modelo.
+                context_tokens=budget.context,
             )
             notes = prompts.clean_notes(notes)
             if not notes:

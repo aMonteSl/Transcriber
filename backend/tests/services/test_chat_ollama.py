@@ -31,12 +31,12 @@ def test_normalise_model_name() -> None:
 async def test_status_lists_models_and_finds_the_configured_one(settings: Settings) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/tags"
-        return httpx.Response(200, json={"models": [{"name": "gemma3:4b"}, {"name": "qwen3:8b"}]})
+        return httpx.Response(200, json={"models": [{"name": "qwen3.5:9b"}, {"name": "qwen3:8b"}]})
 
     status = await provider_with(settings, httpx.MockTransport(handler)).status()
 
     assert status.reachable and status.model_installed
-    assert status.installed_models == ["gemma3:4b", "qwen3:8b"]
+    assert status.installed_models == ["qwen3.5:9b", "qwen3:8b"]
 
 
 async def test_status_model_not_downloaded(settings: Settings) -> None:
@@ -45,7 +45,7 @@ async def test_status_model_not_downloaded(settings: Settings) -> None:
     status = await provider_with(settings, transport).status()
 
     assert status.reachable and not status.model_installed
-    assert "gemma3:4b" in (status.detail or "")
+    assert "qwen3.5:9b" in (status.detail or "")
 
 
 async def test_status_unreachable_never_raises(settings: Settings) -> None:
@@ -77,9 +77,11 @@ async def test_stream_yields_content_and_sends_the_context_window(settings: Sett
     fragments = [text async for text in provider.stream(MESSAGES, max_tokens=256)]
 
     assert fragments == ["Hola", " mundo"]
-    assert seen["model"] == "gemma3:4b" and seen["stream"] is True
+    assert seen["model"] == "qwen3.5:9b" and seen["stream"] is True
     assert seen["options"]["num_ctx"] == settings.chat_context_tokens
     assert seen["options"]["num_predict"] == 256
+    # Sin esto un modelo que razona gasta la respuesta entera en pensar.
+    assert seen["think"] is False
     assert seen["messages"] == [
         {"role": "system", "content": "reglas"},
         {"role": "user", "content": "hola"},
@@ -87,9 +89,22 @@ async def test_stream_yields_content_and_sends_the_context_window(settings: Sett
     assert await provider.complete(MESSAGES, max_tokens=256) == "Hola mundo"
 
 
+async def test_stream_uses_the_requested_context_window(settings: Settings) -> None:
+    seen: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content)["options"]["num_ctx"])
+        return httpx.Response(200, content=ndjson({"message": {"content": "ok"}, "done": True}))
+
+    provider = provider_with(settings, httpx.MockTransport(handler))
+    await provider.complete(MESSAGES, max_tokens=8, context_tokens=8192)
+
+    assert seen == [8192]
+
+
 async def test_stream_model_missing(settings: Settings) -> None:
     transport = httpx.MockTransport(
-        lambda _: httpx.Response(404, json={"error": "model 'gemma3:4b' not found"})
+        lambda _: httpx.Response(404, json={"error": "model 'qwen3.5:9b' not found"})
     )
 
     with pytest.raises(ChatModelMissingError) as caught:

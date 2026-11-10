@@ -52,16 +52,28 @@ class ChatProvider(ABC):
         messages: Sequence[PromptMessage],
         *,
         max_tokens: int,
+        context_tokens: int | None = None,
     ) -> AsyncIterator[str]:
         """Genera la respuesta fragmento a fragmento.
+
+        `context_tokens` es la ventana de contexto que se pide para esta
+        llamada (por defecto, la maxima configurada).
 
         Cerrar el iterador (cancelacion) debe detener la generacion en el motor.
         Lanza `ChatUnavailableError`, `ChatModelMissingError` o `ChatError`.
         """
 
-    async def complete(self, messages: Sequence[PromptMessage], *, max_tokens: int) -> str:
+    async def complete(
+        self,
+        messages: Sequence[PromptMessage],
+        *,
+        max_tokens: int,
+        context_tokens: int | None = None,
+    ) -> str:
         """Respuesta completa de una vez (para pasos internos, sin streaming a la UI)."""
         parts: list[str] = []
-        async for fragment in self.stream(messages, max_tokens=max_tokens):
+        async for fragment in self.stream(
+            messages, max_tokens=max_tokens, context_tokens=context_tokens
+        ):
             parts.append(fragment)
         return "".join(parts).strip()
