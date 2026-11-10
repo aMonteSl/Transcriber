@@ -1,0 +1,6 @@
+# Un termino tecnico por linea. Las lineas que empiezan por # se ignoran.
+flake
+nix
+nixpkg
+github
+gitlab
