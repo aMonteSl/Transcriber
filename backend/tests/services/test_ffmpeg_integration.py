@@ -79,9 +79,41 @@ def _synth(path: Path, *, seconds: float = 3.0, silence: float = 0.0, rate: int 
         command += ["-c:a", "libmp3lame", "-b:a", "64k"]
     elif path.suffix == ".m4a":
         command += ["-c:a", "aac", "-b:a", "96k"]
+    elif path.suffix == ".ogg":
+        # `tono_opus.ogg` -> Opus (notas de voz de WhatsApp); si no, Vorbis.
+        codec = "libopus" if "opus" in path.stem else "libvorbis"
+        command += ["-c:a", codec, "-b:a", "48k"]
     command.append(str(path))
     subprocess.run(command, check=True, capture_output=True)
     return path
+
+
+@pytest.mark.parametrize(("name", "codec"), [("tono_opus.ogg", "opus"), ("tono.ogg", "vorbis")])
+def test_ogg_is_read_normalised_and_cut_into_m4a(
+    runner: FFmpegRunner, tmp_path: Path, name: str, codec: str
+) -> None:
+    """Un `.ogg` (Opus o Vorbis) recorre toda la cadena de una grabacion."""
+    source = _synth(tmp_path / name, seconds=3.0)
+
+    info = runner.probe(source)
+    assert info.codec == codec
+    assert abs(info.duration_seconds - 3.0) <= 0.1
+
+    # Lo que consume Whisper: WAV mono a 16 kHz.
+    wav = runner.convert_to_wav(source, tmp_path / "normalized.wav", sample_rate=16_000, channels=1)
+    normalised = runner.probe(wav)
+    assert (normalised.sample_rate, normalised.channels) == (16_000, 1)
+    assert abs(normalised.duration_seconds - 3.0) <= 0.1
+
+    assert runner.waveform(source, buckets=4).peaks[0] > 0.05
+
+    # Al cortar, un .ogg no se copia: el producto es AAC en .m4a.
+    assert product_suffix(source) == ".m4a"
+    part = tmp_path / "parte.m4a"
+    runner.cut(source, part, start=0.5, end=2.0, info=info)
+    result = runner.probe(part)
+    assert result.codec == "aac"
+    assert abs(result.duration_seconds - 1.5) <= 0.15
 
 
 @pytest.mark.parametrize(("suffix", "tolerance"), [(".wav", 0.01), (".mp3", 0.05), (".m4a", 0.15)])

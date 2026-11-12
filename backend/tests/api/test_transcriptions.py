@@ -63,6 +63,7 @@ def test_rejects_unsupported_extension(client: TestClient) -> None:
     body = response.json()
     assert body["error"] == "UNSUPPORTED_MEDIA_TYPE"
     assert ".mp3" in body["detail"]
+    assert ".ogg" in body["detail"]  # los .ogg se admiten
 
 
 def test_rejects_file_without_extension(client: TestClient) -> None:

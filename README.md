@@ -385,7 +385,7 @@ Variables principales:
 | `CORS_ORIGINS`                 | `localhost:5173` | Orígenes permitidos (lista CSV; nunca `*`)         |
 | `DATA_DIR` y derivados         | `../data`        | Audio, transcripciones y temporales                |
 | `MAX_UPLOAD_SIZE_MB`           | `2048`           | Tamaño máximo de subida                            |
-| `ALLOWED_EXTENSIONS`           | `.mp3,.wav,.m4a,.mp4` | Formatos admitidos                            |
+| `ALLOWED_EXTENSIONS`           | `.mp3,.wav,.m4a,.mp4,.ogg` | Formatos admitidos                       |
 | `WHISPER_MODEL`                | `large-v3`       | Modelo de Whisper por defecto                      |
 | `WHISPER_AVAILABLE_MODELS`     | `tiny,…,large-v3,distil-large-v3` | Modelos que la interfaz ofrece al transcribir (se descargan al primer uso) |
 | `TRANSCRIPTION_DEVICE`         | `auto`           | `cuda` / `cpu` / `auto`                            |
@@ -1116,7 +1116,9 @@ Todo de una vez:
 
 - Backend FastAPI con configuración centralizada, logging y CORS restringido.
 - `GET /api/v1/health` con diagnóstico de FFmpeg, modelo, dispositivo y CUDA.
-- Subida de `.mp3`, `.wav`, `.m4a`, `.mp4` con validación de formato y tamaño.
+- Subida de `.mp3`, `.wav`, `.m4a`, `.mp4` y `.ogg` (Vorbis u Opus, como las notas de voz de
+  WhatsApp) con validación de formato y tamaño. Al dividir, recortar o unir un `.ogg` el
+  resultado se guarda en `.m4a`.
 - Normalización de audio con FFmpeg (WAV mono 16 kHz) y limpieza de temporales.
 - Transcripción con Faster-Whisper, selección automática de GPU/CPU y
   detección del nombre de la GPU vía `nvidia-smi` (con respaldo).

@@ -14,7 +14,9 @@ def validator(settings: Settings) -> MediaValidator:
     return MediaValidator(settings)
 
 
-@pytest.mark.parametrize("filename", ["clase.mp3", "CLASE.MP4", "clase_01.m4a", "audio.wav"])
+@pytest.mark.parametrize(
+    "filename", ["clase.mp3", "CLASE.MP4", "clase_01.m4a", "audio.wav", "nota de voz.ogg"]
+)
 def test_accepts_supported_extensions(validator: MediaValidator, filename: str) -> None:
     assert validator.validate_filename(filename).startswith(".")
 

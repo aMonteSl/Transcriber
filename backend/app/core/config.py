@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     # -- Subida de archivos -------------------------------------------------
     max_upload_size_mb: int = 2048
     allowed_extensions: Annotated[list[str], NoDecode] = Field(
-        default_factory=lambda: [".mp3", ".wav", ".m4a", ".mp4"]
+        default_factory=lambda: [".mp3", ".wav", ".m4a", ".mp4", ".ogg"]
     )
 
     # -- Audio / FFmpeg -----------------------------------------------------

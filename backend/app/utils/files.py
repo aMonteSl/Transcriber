@@ -36,6 +36,8 @@ _MEDIA_TYPES: dict[str, str] = {
     ".m4a": "audio/mp4",
     ".mp4": "video/mp4",
     ".wav": "audio/wav",
+    # Vorbis u Opus (las notas de voz de WhatsApp y Telegram son .ogg con Opus).
+    ".ogg": "audio/ogg",
 }
 
 

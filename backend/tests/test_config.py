@@ -18,6 +18,7 @@ def test_defaults_are_sane() -> None:
     assert settings.app_env is AppEnv.DEVELOPMENT
     assert settings.api_v1_prefix == "/api/v1"
     assert ".mp4" in settings.allowed_extensions
+    assert ".ogg" in settings.allowed_extensions
     # Nunca CORS abierto por defecto.
     assert "*" not in settings.cors_origins
 

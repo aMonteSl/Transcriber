@@ -23,7 +23,7 @@ export const config = {
   /** Prefijo de la API versionada. */
   apiPrefix: readString(import.meta.env.VITE_API_PREFIX, '/api/v1'),
   /** Extensiones aceptadas; debe coincidir con ALLOWED_EXTENSIONS del backend. */
-  allowedExtensions: ['.mp3', '.wav', '.m4a', '.mp4'] as const,
+  allowedExtensions: ['.mp3', '.wav', '.m4a', '.mp4', '.ogg'] as const,
   /** Tamaño máximo de subida en MB; debe coincidir con MAX_UPLOAD_SIZE_MB. */
   maxUploadSizeMb: readNumber(import.meta.env.VITE_MAX_UPLOAD_SIZE_MB, 2048),
   /**
