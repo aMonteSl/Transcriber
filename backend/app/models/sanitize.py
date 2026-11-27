@@ -33,6 +33,8 @@ class MarkKind(StrEnum):
     METADATA = "metadata"
     HIDDEN_TEXT = "hidden_text"
     WHITE_TEXT = "white_text"
+    PROVENANCE = "provenance"
+    APPENDED_DATA = "appended_data"
     ANNOTATION = "annotation"
     EMBEDDED_SCRIPT = "embedded_script"
 

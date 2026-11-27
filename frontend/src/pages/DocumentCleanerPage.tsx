@@ -103,7 +103,7 @@ const OPTIONS: OptionDescriptor[] = [
 
 /** Respaldo si el backend no contesta: solo para poder mostrar la página. */
 const FALLBACK: SanitizeCapabilities = {
-  extensions: ['.docx', '.md', '.odt', '.pdf', '.pptx', '.txt', '.xlsx'],
+  extensions: ['.docx', '.jpg', '.md', '.odt', '.pdf', '.png', '.svg', '.txt'],
   max_size_mb: 25,
   ruleset: 'v1',
   rewrites_text: [],
@@ -235,7 +235,7 @@ export function DocumentCleanerPage() {
           label="Documento"
           prompt="Arrastra el documento aquí"
           extensions={limits.extensions}
-          hint="o haz clic para elegir: PDF, Word, LibreOffice, texto plano y hojas de cálculo"
+          hint="o haz clic para elegir: PDF, Word, LibreOffice, imágenes, texto y hojas de cálculo"
           validate={validate}
           icon={IconFileText}
           disabled={busy !== null}

@@ -25,10 +25,12 @@ from app.core.logging import get_logger
 from app.models.sanitize import CleanedDocument, SanitizeOptions, SanitizeReport
 from app.services.sanitize.base import DocumentCleaner, media_type_for
 from app.services.sanitize.charsets import RULESET
+from app.services.sanitize.images import ImageCleaner
 from app.services.sanitize.odf import OpenDocumentCleaner
 from app.services.sanitize.ooxml import OfficeCleaner
 from app.services.sanitize.pdf import PdfCleaner
 from app.services.sanitize.plain import PlainTextCleaner
+from app.services.sanitize.svg import SvgCleaner
 from app.utils.files import get_extension
 
 logger = get_logger(__name__)
@@ -52,6 +54,11 @@ _MAGIC: dict[str, tuple[bytes, ...]] = {
     ".ods": (b"PK\x03\x04",),
     ".odp": (b"PK\x03\x04",),
     ".odg": (b"PK\x03\x04",),
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".webp": (b"RIFF",),
+    ".gif": (b"GIF87a", b"GIF89a"),
 }
 
 
@@ -65,6 +72,8 @@ class DocumentSanitizer:
             OfficeCleaner(),
             OpenDocumentCleaner(),
             PdfCleaner(),
+            ImageCleaner(),
+            SvgCleaner(),
         )
         self._by_extension: dict[str, DocumentCleaner] = {
             extension: cleaner for cleaner in self._cleaners for extension in cleaner.extensions

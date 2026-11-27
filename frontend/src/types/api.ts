@@ -538,6 +538,8 @@ export type MarkKind =
   | 'metadata'
   | 'hidden_text'
   | 'white_text'
+  | 'provenance'
+  | 'appended_data'
   | 'annotation'
   | 'embedded_script';
 

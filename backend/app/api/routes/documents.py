@@ -44,6 +44,7 @@ _TEXT_REWRITE_FORMATS = [
     "ods",
     "odp",
     "pdf",
+    "svg",
 ]
 
 FileField = Annotated[UploadFile, File(description="Documento a limpiar.")]

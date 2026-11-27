@@ -933,6 +933,7 @@ el fichero, y *Limpiar documento* lo devuelve ya limpio con el mismo informe.
 | Espacios especiales | No separable (`U+00A0`), finos, de media eme… pasan a espacio normal |
 | Metadatos | Autor, empresa, programa generador, rutas locales, identificadores de sesión de edición (`w:rsid`), propiedades personalizadas y miniatura |
 | Contenido oculto | Texto marcado como oculto (`w:vanish`), revisiones y texto borrado, comentarios, campos con instrucciones, anotaciones, JavaScript incrustado y ficheros adjuntos |
+| En imágenes | EXIF (cámara, número de serie, fecha y coordenadas GPS), XMP, IPTC, los trozos de texto donde los generadores dejan la petición con la que dibujaron la imagen, la miniatura de antes del recorte, el manifiesto de credenciales de contenido (C2PA) y lo que venga pegado detrás del final del fichero |
 | Opcional (apagado) | Puntuación tipográfica a ASCII, letras de otro alfabeto con forma latina y texto escrito en blanco |
 
 **Blindaje del español**: las tildes, la eñe, los signos de apertura, las
@@ -952,6 +953,8 @@ donde están, porque sin ellos esos caracteres se rompen.
 | `.docx`, `.xlsx`, `.pptx` | Sí, completo | Sí, exhaustivo | Se conserva: se reescribe el XML dentro del ZIP, no se regenera el fichero |
 | `.odt`, `.ods`, `.odp` | Sí, completo | Sí, exhaustivo | Se conserva |
 | `.pdf` | Sí, si la fuente declara su codificación | Sí, exhaustivo | Se conserva |
+| `.png`, `.jpg`, `.webp`, `.gif` | — (una imagen no tiene texto) | Sí, exhaustivo | **Los píxeles salen idénticos**: no se recomprime |
+| `.svg` | Sí, completo | Sí, y además scripts y manejadores de eventos | Se conserva |
 
 En PDF el texto no se reescribe: se **quitan los códigos** que dibujan un
 carácter invisible. Un PDF no guarda párrafos, sino órdenes de dibujo con
@@ -967,6 +970,24 @@ Además, en PDF se quitan los metadatos (Info y XMP, del documento y de cada
 página), el texto dibujado en modo invisible, el contenido de las capas
 opcionales apagadas, las anotaciones, el JavaScript y las acciones de apertura,
 los ficheros incrustados y los objetos huérfanos de ediciones anteriores.
+
+En las imágenes las marcas no están en los píxeles sino alrededor de ellos:
+PNG, JPEG, WebP y GIF son contenedores, una secuencia de trozos con nombre de
+los que solo unos pocos dibujan. Por eso **no se descodifica ni se vuelve a
+comprimir la imagen**: se copian los trozos que dibujan y se tiran los demás,
+así que los píxeles salen byte a byte iguales y no se pierde calidad. La
+animación de un GIF y el perfil de color se conservan; el comentario, el EXIF
+y el XMP, no.
+
+Mención aparte para dos cosas que pasan desapercibidas: la **miniatura** que
+el EXIF guarda puede ser la foto de antes de recortarla (se va con el EXIF), y
+lo que esté **pegado detrás del final del fichero** no lo muestra ningún visor
+pero viaja con la imagen, así que se corta.
+
+El `.svg` es la imagen rara: es un documento XML, de modo que se limpia como
+un texto (caracteres invisibles incluidos) y además pierde los `<script>`, los
+manejadores `on*` que se ejecutarían al abrirlo en el navegador, los bloques
+`<metadata>`, los comentarios y los elementos ocultos.
 
 ### Lo que NO hace
 
@@ -1039,7 +1060,7 @@ class-transcriber/
 │   │   │   ├── export/             txt, md, json, srt, vtt (vistas profesor/completa)
 │   │   │   ├── subjects/           perfiles de asignatura
 │   │   │   ├── chat/               chat con la clase (proveedor Ollama, contexto, notas, conversacion)
-│   │   │   ├── sanitize/           limpiador de marcas invisibles (tablas, texto, OOXML, ODF, PDF)
+│   │   │   ├── sanitize/           limpiador de marcas invisibles (texto, OOXML, ODF, PDF, imágenes, SVG)
 │   │   │   └── jobs/               registro de trabajos, transcripción y operaciones de audio
 │   │   ├── utils/                  marcas de tiempo, nombres de archivo
 │   │   └── main.py                 creación de la app y arranque

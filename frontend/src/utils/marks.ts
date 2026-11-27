@@ -38,6 +38,8 @@ const CONTROLLED_BY: Record<MarkKind, keyof SanitizeOptions> = {
   annotation: 'removeHiddenContent',
   embedded_script: 'removeHiddenContent',
   white_text: 'removeWhiteText',
+  provenance: 'stripMetadata',
+  appended_data: 'removeHiddenContent',
 };
 
 /** Por qué una familia se queda en el documento aunque se haya detectado. */
@@ -120,6 +122,14 @@ const LABELS: Record<MarkKind, MarkLabel> = {
   embedded_script: {
     label: 'Scripts incrustados',
     hint: 'JavaScript y acciones automáticas que el documento ejecutaría al abrirse.',
+  },
+  provenance: {
+    label: 'Credenciales de contenido',
+    hint: 'El manifiesto C2PA que acompaña a muchas imágenes y dice con qué se generaron o editaron.',
+  },
+  appended_data: {
+    label: 'Datos pegados al final',
+    hint: 'Bytes escondidos detrás del final del fichero: ningún visor los muestra, pero viajan con él.',
   },
 };
 
