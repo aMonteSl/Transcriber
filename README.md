@@ -84,7 +84,22 @@ que basta con volver a ejecutarlo después de un `git pull`.
 
 Opciones de `start.ps1`: `-Port 8080`, `-FrontendPort 5174`, `-ForceInstall`
 (reinstala aunque no haya cambios), `-NoInstall` (solo informa), `-NoBrowser`,
-`-Diarization` (instala también PyTorch y pyannote, ~3 GB).
+`-Diarization` (instala también PyTorch y pyannote, ~3 GB), `-Reload` (reinicia
+el backend al cambiar su código; solo para desarrollar, porque un reinicio mata
+la transcripción en curso) y `-CheckTimeout 60` (segundos que puede tardar el
+diagnóstico antes de saltarlo).
+
+**Ninguna comprobación deja el arranque parado.** El diagnóstico corre con un
+límite de tiempo y, en el arranque normal, no carga PyTorch ni pyannote (solo
+mira que estén en disco; el diagnóstico completo es `-Mode check`). Si se agota
+el plazo, se salta con un aviso y la aplicación arranca igual. El backend, por
+su parte, detecta la GPU en segundo plano: responde en cuanto está listo.
+
+**Si la aplicación ya está abierta**, volver a pulsar el acceso directo no lanza
+una segunda copia: abre el navegador y termina. Y si aun así coinciden dos
+backends sobre los mismos datos, el segundo no ejecuta la limpieza de arranque
+(un cerrojo en `data/.backend.lock` lo impide), para no borrar los temporales
+de la transcripción que el primero tenga a medias.
 
 **Si el puerto está ocupado no hace falta hacer nada**: el lanzador avisa de
 quién lo tiene y arranca en el siguiente libre (hasta 20 más arriba), tanto el

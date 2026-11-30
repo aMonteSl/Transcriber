@@ -37,6 +37,8 @@ data/audio/*
 data/temp/*
 data/transcripts/*
 data/trash/*
+# Cerrojo de instancia del backend (ver storage/instance_lock.py).
+data/.backend.lock
 !data/**/.gitkeep
 
 # Modelos descargados (Faster-Whisper / HuggingFace cache local).

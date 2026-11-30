@@ -16,14 +16,20 @@
          aplicaciones de Windows (ahi el paquete esta, pero Windows no deja
          cargarlo).
 
-    Despues arranca backend y frontend en sus propias ventanas y abre el
-    navegador. Ctrl+C en esta ventana los para.
+    Despues arranca backend y frontend y abre el navegador. Ctrl+C en esta
+    ventana los para.
+
+    Ninguna comprobacion puede dejar el arranque parado: el diagnostico tiene
+    un limite de tiempo (-CheckTimeout) y, si se agota, se salta y la
+    aplicacion arranca igual. Si la aplicacion ya esta abierta en otra
+    ventana, no se lanza una segunda copia: se abre el navegador y listo.
 
 .EXAMPLE
     .\scripts\start.ps1
     .\scripts\start.ps1 -Mode check
     .\scripts\start.ps1 -Port 8080 -NoBrowser
     .\scripts\start.ps1 -ForceInstall
+    .\scripts\start.ps1 -Reload
 #>
 
 [CmdletBinding()]
@@ -38,7 +44,13 @@ param(
     [switch] $NoInstall,
     # Instala tambien la diarizacion de hablantes (PyTorch, ~3 GB).
     [switch] $Diarization,
-    [switch] $NoBrowser
+    [switch] $NoBrowser,
+    # Reinicia el backend al cambiar su codigo. Solo para desarrollar: un
+    # reinicio mata la transcripcion que este en curso.
+    [switch] $Reload,
+    # Segundos que puede tardar el diagnostico del entorno antes de saltarlo.
+    [ValidateRange(5, 900)]
+    [int] $CheckTimeout = 60
 )
 
 $ErrorActionPreference = 'Stop'
@@ -499,6 +511,83 @@ function Initialize-Frontend {
 
 # -- 4. Diagnostico ------------------------------------------------------------
 
+function Get-DiagnosisReport {
+    <#
+    Ejecuta scripts\diagnose.py con limite de tiempo y devuelve su informe, o
+    $null si no se pudo obtener.
+
+    El diagnostico es informativo: nunca debe impedir arrancar. Carga las
+    librerias nativas del motor, y eso puede tardar mucho sin que nada este
+    roto (disco frio tras encender el equipo, el antivirus revisando las DLL).
+    Por eso corre como un proceso aparte que se puede vigilar y matar, se
+    avisa de que sigue vivo, y al agotar el plazo se salta.
+
+    Al arrancar la aplicacion se usa --quick (no importa PyTorch ni pyannote,
+    que son la parte lenta y ademas opcionales); con -Mode check o setup el
+    diagnostico es completo y el plazo, mas largo.
+    #>
+    $thorough = $Mode -eq 'check' -or $Mode -eq 'setup'
+    $limit = if ($thorough) { [Math]::Max($CheckTimeout, 300) } else { $CheckTimeout }
+
+    $outFile = [System.IO.Path]::GetTempFileName()
+    $errFile = [System.IO.Path]::GetTempFileName()
+    $arguments = "`"$(Join-Path $PSScriptRoot 'diagnose.py')`" --json"
+    if (-not $thorough) { $arguments += ' --quick' }
+
+    $env:PYTHONUTF8 = '1'
+    try {
+        # La salida va a archivos: las librerias escriben avisos por la salida
+        # de error y PowerShell 5.1 los convertiria en errores del comando.
+        $process = Start-Process -FilePath $venvPython -ArgumentList $arguments `
+            -NoNewWindow -PassThru `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $announced = 0
+        $timedOut = $false
+        while (-not $process.WaitForExit(500)) {
+            $seconds = [int] $watch.Elapsed.TotalSeconds
+            if ($seconds -ge $limit) {
+                $timedOut = $true
+                # /T: python.exe del venv es un lanzador; el interprete es su hijo.
+                & taskkill /F /T /PID $process.Id *> $null
+                break
+            }
+            if ($seconds -ge $announced + 10) {
+                $announced = $seconds - ($seconds % 10)
+                Write-Host "     sigue comprobando ($announced s de $limit como mucho)..." -ForegroundColor DarkGray
+            }
+        }
+
+        if ($timedOut) {
+            Write-Warn "El diagnostico ha tardado mas de $limit s y se ha saltado: la aplicacion arranca igual."
+            Write-Host '       Suele ser el disco o el antivirus revisando las librerias. Para verlo con' -ForegroundColor DarkGray
+            Write-Host '       calma:  .\scripts\start.ps1 -Mode check' -ForegroundColor DarkGray
+            return $null
+        }
+
+        $raw = Get-Content -Path $outFile -Encoding UTF8 -ErrorAction SilentlyContinue |
+            Where-Object { $_.TrimStart().StartsWith('{') } |
+            Select-Object -Last 1
+        if ($raw) {
+            try { return ($raw | ConvertFrom-Json) } catch { }
+        }
+
+        Write-Warn 'No se pudo leer el diagnostico del entorno; se arranca sin el.'
+        Get-Content -Path $errFile -Encoding UTF8 -ErrorAction SilentlyContinue |
+            Select-Object -Last 5 |
+            ForEach-Object { Write-Host "       $_" -ForegroundColor DarkGray }
+        return $null
+    }
+    catch {
+        Write-Warn "No se pudo ejecutar el diagnostico del entorno: $($_.Exception.Message)"
+        return $null
+    }
+    finally {
+        Remove-Item -Path $outFile, $errFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-Diagnosis {
     <#
     Ejecuta scripts\diagnose.py (solo biblioteca estandar) y traduce su
@@ -507,27 +596,14 @@ function Invoke-Diagnosis {
     param([switch] $Repaired)
 
     Write-Step 'Comprobaciones'
+    $mark = $problems.Count
     if (-not (Test-Path $venvPython)) {
         Write-Problem 'Sin entorno virtual no se puede comprobar el motor de transcripcion.'
         return
     }
 
-    $env:PYTHONUTF8 = '1'
-    # Las librerias escriben avisos por la salida de error y PowerShell 5.1 los
-    # convierte en errores del comando: se mezclan las dos salidas y se busca
-    # la linea del JSON.
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    $output = & $venvPython (Join-Path $PSScriptRoot 'diagnose.py') --json 2>&1
-    $ErrorActionPreference = $previous
-    $raw = $output |
-        Where-Object { $_ -is [string] -and $_.TrimStart().StartsWith('{') } |
-        Select-Object -Last 1
-    if (-not $raw) {
-        Write-Problem 'No se pudo ejecutar el diagnostico del entorno.'
-        return
-    }
-    $report = $raw | ConvertFrom-Json
+    $report = Get-DiagnosisReport
+    if ($null -eq $report) { return }
 
     foreach ($check in @($report.packages) + @($report.tools) + @($report.gpu)) {
         switch ($check.status) {
@@ -544,7 +620,9 @@ function Invoke-Diagnosis {
             -Requirements @((Join-Path $backend 'requirements.txt'), (Join-Path $backend 'requirements-dev.txt')) `
             -Stamp (Join-Path $backend '.venv\.requirements.sha256') `
             -Hash (Get-FilesHash -Paths @((Join-Path $backend 'requirements.txt'), (Join-Path $backend 'requirements-dev.txt')))
-        $problems.Clear()
+        # Solo se olvidan los problemas de este diagnostico (se va a repetir),
+        # no los de los pasos anteriores.
+        $problems.RemoveRange($mark, $problems.Count - $mark)
         Invoke-Diagnosis -Repaired
         return
     }
@@ -582,32 +660,155 @@ function Show-AppControlHelp {
 
 # -- 5. Arranque ---------------------------------------------------------------
 
-function Start-Servers {
-    param([switch] $BackendOnly, [switch] $FrontendOnly)
+function Get-HttpBody {
+    <#
+    Cuerpo de la respuesta de una URL local, o $null si nadie contesta.
 
-    $processes = @()
+    Un 4xx tambien cuenta como "contesta" (devuelve cadena vacia). Se usa
+    HttpWebRequest sin proxy en vez de Invoke-WebRequest: en PowerShell 5.1
+    este busca primero un proxy del sistema, y esa busqueda puede anadir
+    varios segundos a CADA consulta a localhost.
+    #>
+    param([string] $Url, [int] $TimeoutSeconds = 3)
+
+    $response = $null
+    try {
+        $request = [System.Net.HttpWebRequest] [System.Net.WebRequest]::Create($Url)
+        $request.Proxy = $null
+        $request.KeepAlive = $false
+        $request.Timeout = $TimeoutSeconds * 1000
+        $request.ReadWriteTimeout = $TimeoutSeconds * 1000
+        $response = $request.GetResponse()
+        $reader = New-Object System.IO.StreamReader ($response.GetResponseStream())
+        try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+    }
+    catch {
+        # El servidor contesto con un error HTTP: esta vivo.
+        for ($e = $_.Exception; $null -ne $e; $e = $e.InnerException) {
+            if ($e -is [System.Net.WebException] -and $null -ne $e.Response) {
+                $status = [int] $e.Response.StatusCode
+                $e.Response.Close()
+                if ($status -lt 500) { return '' }
+                return $null
+            }
+        }
+        return $null
+    }
+    finally {
+        if ($null -ne $response) { $response.Close() }
+    }
+}
+
+function Test-Http {
+    <# True si la URL contesta algo (aunque sea un 404). #>
+    param([string] $Url, [int] $TimeoutSeconds = 3)
+
+    return $null -ne (Get-HttpBody -Url $Url -TimeoutSeconds $TimeoutSeconds)
+}
+
+function Test-OurBackend {
+    <# True si en ese puerto ya contesta un backend de Class Transcriber. #>
+    param([int] $Number)
+
+    $body = Get-HttpBody -Url "http://127.0.0.1:$Number/" -TimeoutSeconds 2
+    return [bool] ($body -and $body.Contains('"service"') -and $body.Contains('"api"'))
+}
+
+function Test-OurFrontend {
+    <# True si en ese puerto ya contesta la interfaz de Class Transcriber. #>
+    param([int] $Number)
+
+    $body = Get-HttpBody -Url "http://localhost:$Number/" -TimeoutSeconds 2
+    return [bool] ($body -and $body.Contains('Class Transcriber'))
+}
+
+function Get-CorsOrigins {
+    <#
+    Origenes que el backend debe aceptar cuando la interfaz no esta en el
+    puerto de siempre: los configurados en backend\.env mas el puerto real.
+    Sin esto, el navegador bloquea todas las llamadas a la API y la aplicacion
+    parece rota aunque los dos servidores esten bien.
+    #>
+    param([int] $Number)
+
+    $origins = @('http://localhost:5173', 'http://127.0.0.1:5173')
+    $pattern = '^\s*CORS_ORIGINS\s*=\s*(.+?)\s*$'
+    $envFile = Join-Path $backend '.env'
+    if (Test-Path $envFile) {
+        $line = Get-Content -Path $envFile | Where-Object { $_ -match $pattern } | Select-Object -Last 1
+        if ($line -and $line -match $pattern) {
+            $value = $Matches[1].Trim('"', "'")
+            if (-not $value.StartsWith('[')) {
+                $origins = @($value.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            }
+        }
+    }
+    foreach ($origin in @("http://localhost:$Number", "http://127.0.0.1:$Number")) {
+        if ($origins -notcontains $origin) { $origins += $origin }
+    }
+    return ($origins -join ',')
+}
+
+function Stop-Servers {
+    param([System.Diagnostics.Process[]] $Processes)
+
+    foreach ($process in $Processes) {
+        if ($null -ne $process -and -not $process.HasExited) {
+            # /T: uvicorn y vite arrancan procesos hijos que heredan el puerto.
+            & taskkill /F /T /PID $process.Id *> $null
+        }
+    }
+}
+
+function Start-Servers {
+    <#
+    Arranca lo que haga falta y devuelve @{ Backend; Frontend; Processes }.
+    Processes vacio = no se pudo arrancar (el motivo ya esta en pantalla).
+    #>
+    param([switch] $BackendOnly, [switch] $FrontendOnly, [switch] $ReuseBackend)
+
+    $started = @{ Backend = $null; Frontend = $null; Processes = @() }
     Initialize-ChildJob | Out-Null
 
-    if (-not $FrontendOnly) {
+    # Los dos puertos se eligen ANTES de arrancar nada: el backend necesita
+    # saber donde va a estar la interfaz (CORS) y la interfaz, donde el backend.
+    if (-not $FrontendOnly -and -not $ReuseBackend) {
         $script:Port = Resolve-Port -Preferred $Port -Label 'backend'
-        if ($Port -eq 0) { return $processes }
+        if ($Port -eq 0) { return $started }
+    }
+    if (-not $BackendOnly) {
+        $script:FrontendPort = Resolve-Port -Preferred $FrontendPort -Label 'frontend'
+        if ($FrontendPort -eq 0) { return $started }
+    }
+
+    if (-not $FrontendOnly) {
         # El frontend tiene su URL de la API en frontend\.env, que apunta al
         # puerto de siempre. Si el backend ha acabado en otro, se le pasa por
         # el entorno: Vite da prioridad a las variables VITE_* del proceso.
         $env:VITE_API_BASE_URL = "http://localhost:$Port"
+    }
+
+    if (-not $FrontendOnly -and -not $ReuseBackend) {
+        if (-not $BackendOnly -and $FrontendPort -ne 5173) {
+            $env:CORS_ORIGINS = Get-CorsOrigins -Number $FrontendPort
+        }
         Write-Step "Backend en http://localhost:$Port"
+        $arguments = @('-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', "$Port")
+        if ($Reload) {
+            # Solo se vigila el codigo de la aplicacion: sin --reload-dir uvicorn
+            # vigila toda la carpeta, entorno virtual incluido.
+            $arguments += @('--reload', '--reload-dir', 'app')
+        }
         # -NoNewWindow: comparten la consola del lanzador, asi que al cerrarla
         # (o con Ctrl+C) se paran con ella y no quedan servidores sueltos.
-        $server = Start-Process -FilePath $venvPython `
-            -ArgumentList '-m', 'uvicorn', 'app.main:app', '--reload', '--host', '127.0.0.1', '--port', $Port `
+        $server = Start-Process -FilePath $venvPython -ArgumentList $arguments `
             -WorkingDirectory $backend -NoNewWindow -PassThru
         Add-ToChildJob -Process $server
-        $processes += $server
+        $started.Backend = $server
+        $started.Processes += $server
     }
 
     if (-not $BackendOnly) {
-        $script:FrontendPort = Resolve-Port -Preferred $FrontendPort -Label 'frontend'
-        if ($FrontendPort -eq 0) { return $processes }
         Write-Step "Frontend en http://localhost:$FrontendPort"
         # El puerto se le pasa a Vite: si no, arranca en el suyo por defecto.
         # Con -strictPort no lo cambia por su cuenta, que nos dejaria anunciando
@@ -616,45 +817,38 @@ function Start-Servers {
             -ArgumentList '/c', "npm run dev -- --port $FrontendPort --strictPort" `
             -WorkingDirectory $frontend -NoNewWindow -PassThru
         Add-ToChildJob -Process $server
-        $processes += $server
+        $started.Frontend = $server
+        $started.Processes += $server
     }
 
-    return $processes
+    return $started
 }
 
-function Test-Http {
-    <# True si la URL contesta algo (aunque sea un 404). #>
-    param([string] $Url, [int] $TimeoutSeconds = 3)
-
-    try {
-        $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec $TimeoutSeconds -ErrorAction Stop
-        return $response.StatusCode -ge 200 -and $response.StatusCode -lt 500
-    }
-    catch {
-        return $false
-    }
-}
-
-function Wait-ForHttp {
+function Wait-ForBackend {
     <#
-    Espera a que una URL conteste. No basta con que el puerto este abierto: el
-    backend tarda unos segundos en cargar la configuracion, y abrir el
-    navegador antes solo muestra un error.
+    Espera a que el backend conteste. No basta con que el puerto este abierto:
+    tarda unos segundos en cargar, y abrir el navegador antes solo muestra un
+    error. Se consulta la raiz, que contesta en cuanto el servidor acepta
+    peticiones (/health espera ademas a la deteccion de la GPU).
 
-    Devuelve $true si contesto dentro del plazo; $false si se agoto o si el
-    servidor murio por el camino.
+    Devuelve 'ready', 'exited' (el proceso murio: no tiene sentido seguir
+    esperando) o 'timeout'.
     #>
-    param([string] $Url, [int] $TimeoutSeconds = 120, [System.Diagnostics.Process[]] $Processes = @())
+    param([System.Diagnostics.Process] $Process, [int] $TimeoutSeconds = 120)
 
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    while ((Get-Date) -lt $deadline) {
-        if ($Processes -and -not ($Processes | Where-Object { -not $_.HasExited })) {
-            return $false
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $announced = 0
+    while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+        if ($null -ne $Process -and $Process.HasExited) { return 'exited' }
+        if (Test-Http -Url "http://127.0.0.1:$Port/" -TimeoutSeconds 2) { return 'ready' }
+        $seconds = [int] $watch.Elapsed.TotalSeconds
+        if ($seconds -ge $announced + 15) {
+            $announced = $seconds - ($seconds % 15)
+            Write-Host "     el backend sigue cargando ($announced s)..." -ForegroundColor DarkGray
         }
-        if (Test-Http -Url $Url) { return $true }
-        Start-Sleep -Milliseconds 700
+        Start-Sleep -Milliseconds 500
     }
-    return $false
+    return 'timeout'
 }
 
 function Wait-ForServers {
@@ -667,44 +861,59 @@ function Wait-ForServers {
     frontend tarda mas de la cuenta (primer arranque de Vite en un equipo
     ocupado), no se da por vencido: sigue intentandolo mientras vigila, y abre
     el navegador en cuanto contesta.
+
+    Si uno de los servidores se cae, se dice cual y se para el otro: medio
+    programa en pie solo da errores que no se entienden.
     #>
     param(
-        [System.Diagnostics.Process[]] $Processes,
-        [string] $Url,
-        [switch] $WithBackend,
-        [switch] $WithFrontend
+        [hashtable] $Servers,
+        [string] $Url
     )
 
-    if ($WithBackend) {
-        Write-Host '     esperando al backend...' -ForegroundColor DarkGray
-        if (Wait-ForHttp -Url "http://127.0.0.1:$Port/api/v1/health" -Processes $Processes) {
-            Write-Ok 'backend listo'
-        }
-        else {
-            Write-Warn 'El backend no responde todavia (mira los mensajes de arriba).'
-        }
-    }
+    $processes = @($Servers.Processes)
+    $withFrontend = $null -ne $Servers.Frontend
 
-    $pending = -not $NoBrowser -and $Url
-    if ($WithFrontend) {
-        Write-Host '     esperando al frontend...' -ForegroundColor DarkGray
-    }
-
-    Write-Host ''
-    if ($WithBackend) { Write-Host "  API        http://localhost:$Port/docs" -ForegroundColor DarkGray }
-    Write-Host "  Interfaz   $Url" -ForegroundColor Green
-    if ($pending) {
-        Write-Host '  El navegador se abre solo en cuanto este lista.' -ForegroundColor DarkGray
-    }
-    Write-Host '  Ctrl+C aqui para parar los servidores.' -ForegroundColor DarkGray
-    Write-Host ''
-
-    $announced = -not $WithFrontend
     try {
+        if ($null -ne $Servers.Backend) {
+            Write-Host '     esperando al backend...' -ForegroundColor DarkGray
+            $state = Wait-ForBackend -Process $Servers.Backend
+            if ($state -eq 'exited') {
+                Write-Problem 'El backend se ha cerrado al arrancar: el error esta en los mensajes de arriba.'
+                return
+            }
+            if ($state -eq 'ready') { Write-Ok 'backend listo' }
+            else { Write-Warn 'El backend no responde todavia (mira los mensajes de arriba).' }
+        }
+
+        $pending = -not $NoBrowser -and $Url
+        if ($withFrontend) {
+            Write-Host '     esperando al frontend...' -ForegroundColor DarkGray
+        }
+
+        Write-Host ''
+        if ($null -ne $Servers.Backend) {
+            Write-Host "  API        http://localhost:$Port/docs" -ForegroundColor DarkGray
+        }
+        Write-Host "  Interfaz   $Url" -ForegroundColor Green
+        if ($pending) {
+            Write-Host '  El navegador se abre solo en cuanto este lista.' -ForegroundColor DarkGray
+        }
+        Write-Host '  Ctrl+C aqui para parar los servidores.' -ForegroundColor DarkGray
+        Write-Host ''
+
+        $announced = -not $withFrontend
         $checked = Get-Date
         while ($true) {
             Start-Sleep -Milliseconds 800
-            if (-not ($Processes | Where-Object { -not $_.HasExited })) { break }
+
+            if ($null -ne $Servers.Backend -and $Servers.Backend.HasExited) {
+                Write-Problem 'El backend se ha parado (el motivo esta en los mensajes de arriba).'
+                break
+            }
+            if ($withFrontend -and $Servers.Frontend.HasExited) {
+                Write-Problem 'El frontend se ha parado (el motivo esta en los mensajes de arriba).'
+                break
+            }
 
             if (($pending -or -not $announced) -and (Get-Date) -gt $checked) {
                 $checked = (Get-Date).AddSeconds(2)
@@ -722,12 +931,7 @@ function Wait-ForServers {
         }
     }
     finally {
-        foreach ($process in $Processes) {
-            if (-not $process.HasExited) {
-                # /T: uvicorn y vite arrancan procesos hijos que heredan el puerto.
-                & taskkill /F /T /PID $process.Id *> $null
-            }
-        }
+        Stop-Servers -Processes $processes
         Write-Host 'Servidores detenidos.' -ForegroundColor Cyan
     }
 }
@@ -738,6 +942,28 @@ Write-Host ''
 Write-Host ' Class Transcriber' -ForegroundColor White
 Write-Host " $root" -ForegroundColor DarkGray
 Write-Host ''
+
+# Si ya hay una copia en marcha no se lanza otra: dos backends sobre los mismos
+# datos se pisan (la limpieza de arranque del segundo se llevaria los
+# temporales de la transcripcion que el primero tenga a medias).
+$reuseBackend = $false
+if ($Mode -eq 'all' -or $Mode -eq 'backend') {
+    if (Test-OurBackend -Number $Port) {
+        if ($Mode -eq 'backend') {
+            Write-Ok "El backend ya esta en marcha en http://localhost:$Port (otra ventana)."
+            exit 0
+        }
+        if (Test-OurFrontend -Number $FrontendPort) {
+            $url = "http://localhost:$FrontendPort"
+            Write-Ok "Class Transcriber ya esta abierto en otra ventana: $url"
+            Write-Host '       Para reiniciarlo, cierra antes esa ventana (o pulsa Ctrl+C en ella).' -ForegroundColor DarkGray
+            if (-not $NoBrowser) { Start-Process $url }
+            exit 0
+        }
+        Write-Warn "Ya hay un backend en marcha en el puerto $Port (otra ventana): se usa ese y solo se arranca la interfaz."
+        $reuseBackend = $true
+    }
+}
 
 switch ($Mode) {
     'check' {
@@ -755,32 +981,35 @@ switch ($Mode) {
         Initialize-Backend
         Invoke-Diagnosis
         $servers = Start-Servers -BackendOnly
-        if ($servers) {
-            Wait-ForServers -Processes $servers -Url "http://localhost:$Port/docs" -WithBackend
+        if ($servers.Processes.Count -gt 0) {
+            Wait-ForServers -Servers $servers -Url "http://localhost:$Port/docs"
         }
     }
     'frontend' {
         Initialize-Tools
         Initialize-Frontend
         $servers = Start-Servers -FrontendOnly
-        if ($servers) {
-            Wait-ForServers -Processes $servers -Url "http://localhost:$FrontendPort" -WithFrontend
+        if ($servers.Processes.Count -gt 0) {
+            Wait-ForServers -Servers $servers -Url "http://localhost:$FrontendPort"
         }
     }
     default {
         Initialize-Tools
-        Initialize-Backend
-        Initialize-Frontend
-        Invoke-Diagnosis
-        $servers = Start-Servers
-        if ($servers.Count -lt 2) {
-            foreach ($process in $servers) {
-                if (-not $process.HasExited) { & taskkill /F /T /PID $process.Id *> $null }
-            }
+        if ($reuseBackend) {
+            Initialize-Frontend
         }
         else {
-            Wait-ForServers -Processes $servers -Url "http://localhost:$FrontendPort" `
-                -WithBackend -WithFrontend
+            Initialize-Backend
+            Initialize-Frontend
+            Invoke-Diagnosis
+        }
+        $servers = Start-Servers -ReuseBackend:$reuseBackend
+        $expected = if ($reuseBackend) { 1 } else { 2 }
+        if ($servers.Processes.Count -lt $expected) {
+            Stop-Servers -Processes $servers.Processes
+        }
+        else {
+            Wait-ForServers -Servers $servers -Url "http://localhost:$FrontendPort"
         }
     }
 }

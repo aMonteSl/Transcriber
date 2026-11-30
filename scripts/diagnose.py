@@ -7,6 +7,12 @@ funcionar precisamente cuando las dependencias faltan o estan rotas.
 
     python scripts/diagnose.py              informe legible
     python scripts/diagnose.py --json       para consumirlo desde otro script
+    python scripts/diagnose.py --quick      sin cargar PyTorch ni pyannote
+
+`--quick` es lo que usa el lanzador en cada arranque: los paquetes opcionales
+(PyTorch, pyannote) solo se buscan en disco. Importarlos de verdad cuesta de
+10 s a mas de un minuto con el disco frio, y durante ese rato el arranque
+parecia colgado sin motivo.
 
 Codigo de salida: 0 si todo lo imprescindible esta, 1 si falta algo.
 """
@@ -15,6 +21,8 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.metadata
+import importlib.util
 import json
 import os
 import platform
@@ -43,12 +51,19 @@ REQUIRED = {
 }
 
 #: Modulos opcionales: la aplicacion funciona sin ellos (con menos cosas).
+#: modulo -> (distribucion de pip, etiqueta).
 OPTIONAL = {
-    "torch": "torch (diarizacion de hablantes)",
-    "pyannote.audio": "pyannote.audio (diarizacion de hablantes)",
-    "pytest": "pytest (solo para los tests)",
-    "ruff": "ruff (solo para el linter)",
+    "torch": ("torch", "torch (diarizacion de hablantes)"),
+    "pyannote.audio": ("pyannote.audio", "pyannote.audio (diarizacion de hablantes)"),
+    "pytest": ("pytest", "pytest (solo para los tests)"),
+    "ruff": ("ruff", "ruff (solo para el linter)"),
 }
+
+#: Limite de cada comando externo. Son consultas de version: si tardan mas que
+#: esto, algo va mal y es mejor seguir sin el dato que dejar el arranque parado.
+COMMAND_TIMEOUT_SECONDS = 10
+#: `nvidia-smi` se queda esperando al driver cuando la GPU esta suspendida.
+GPU_QUERY_TIMEOUT_SECONDS = 5
 
 #: Librerias CUDA que CTranslate2 carga en tiempo de ejecucion (Windows).
 CUDA_LIBRARIES = {
@@ -129,26 +144,51 @@ def _import(module: str) -> tuple[bool, str, bool]:
     return True, str(version), False
 
 
-def check_packages(report: Report) -> None:
+def _installed(module: str, distribution: str) -> tuple[bool, str, bool]:
+    """Mira si el paquete esta en disco, SIN importarlo.
+
+    No detecta una DLL bloqueada por Windows (eso solo se ve importando), pero
+    es instantaneo. Solo se usa con los paquetes opcionales en modo `--quick`.
+    """
+    try:
+        found = importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        found = False
+    if not found:
+        return False, "no instalado", False
+    try:
+        version = importlib.metadata.version(distribution)
+    except importlib.metadata.PackageNotFoundError:
+        version = ""
+    return True, version, False
+
+
+def check_packages(report: Report, *, quick: bool = False) -> None:
     for module, package in REQUIRED.items():
         ok, detail, blocked = _import(module)
         report.packages.append(
             Check(name=package, ok=ok, detail=detail, blocked=blocked, required=True)
         )
-    for module, package in OPTIONAL.items():
-        ok, detail, blocked = _import(module)
+    for module, (distribution, label) in OPTIONAL.items():
+        if quick:
+            ok, detail, blocked = _installed(module, distribution)
+        else:
+            ok, detail, blocked = _import(module)
         report.packages.append(
-            Check(name=package, ok=ok, detail=detail, blocked=blocked, required=False)
+            Check(name=label, ok=ok, detail=detail, blocked=blocked, required=False)
         )
 
 
-def _command_version(command: str, *args: str) -> str:
+def _command_version(
+    command: str, *args: str, timeout: float = COMMAND_TIMEOUT_SECONDS
+) -> str:
     try:
         output = subprocess.run(  # comandos fijos, sin entrada del usuario
             [command, *args],
             capture_output=True,
             text=True,
-            timeout=20,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -222,7 +262,10 @@ def check_gpu(report: Report) -> None:
     name = ""
     if smi:
         name = _command_version(
-            "nvidia-smi", "--query-gpu=name", "--format=csv,noheader"
+            "nvidia-smi",
+            "--query-gpu=name",
+            "--format=csv,noheader",
+            timeout=GPU_QUERY_TIMEOUT_SECONDS,
         )
     report.gpu.append(
         Check(
@@ -308,9 +351,9 @@ def app_control_enabled() -> bool | None:
     return int(value) == 1
 
 
-def build_report() -> Report:
+def build_report(*, quick: bool = False) -> Report:
     report = Report(python=platform.python_version(), platform=platform.platform())
-    check_packages(report)
+    check_packages(report, quick=quick)
     check_tools(report)
     check_gpu(report)
     return report
@@ -349,9 +392,14 @@ def render(report: Report) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="Salida en JSON.")
+    parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="No importa los paquetes opcionales pesados (PyTorch, pyannote).",
+    )
     args = parser.parse_args()
 
-    report = build_report()
+    report = build_report(quick=args.quick)
     if args.json:
         payload = {
             "python": report.python,
