@@ -19,10 +19,13 @@
     Despues arranca backend y frontend y abre el navegador. Ctrl+C en esta
     ventana los para.
 
-    Ninguna comprobacion puede dejar el arranque parado: el diagnostico tiene
-    un limite de tiempo (-CheckTimeout) y, si se agota, se salta y la
-    aplicacion arranca igual. Si la aplicacion ya esta abierta en otra
-    ventana, no se lanza una segunda copia: se abre el navegador y listo.
+    El arranque no espera por nada que no necesite: tras las comprobaciones
+    instantaneas (existe el entorno, las dependencias no han cambiado) se
+    lanzan backend y frontend a la vez, y el diagnostico del punto 5 corre en
+    paralelo; su informe aparece cuando termina. Si
+    el diagnostico dice que falta un paquete, se reinstala y se reintenta.
+    Si la aplicacion ya esta abierta en otra ventana, no se lanza una segunda
+    copia: se abre el navegador y listo.
 
 .EXAMPLE
     .\scripts\start.ps1
@@ -48,9 +51,10 @@ param(
     # Reinicia el backend al cambiar su codigo. Solo para desarrollar: un
     # reinicio mata la transcripcion que este en curso.
     [switch] $Reload,
-    # Segundos que puede tardar el diagnostico del entorno antes de saltarlo.
+    # Segundos tras los que un diagnostico que no termina se da por perdido.
+    # No retrasa el arranque: el diagnostico corre en paralelo.
     [ValidateRange(5, 900)]
-    [int] $CheckTimeout = 60
+    [int] $CheckTimeout = 300
 )
 
 $ErrorActionPreference = 'Stop'
@@ -510,29 +514,26 @@ function Initialize-Frontend {
 }
 
 # -- 4. Diagnostico ------------------------------------------------------------
+#
+# El diagnostico (scripts\diagnose.py) es informativo y NO forma parte del
+# camino de arranque: al lanzar la aplicacion corre en paralelo con los
+# servidores y su informe se muestra cuando llega. Nadie espera por el.
+# Solo -Mode check y -Mode setup lo ejecutan en primer plano, porque ahi el
+# diagnostico es justo lo que se ha pedido.
 
-function Get-DiagnosisReport {
+function Start-Diagnosis {
     <#
-    Ejecuta scripts\diagnose.py con limite de tiempo y devuelve su informe, o
-    $null si no se pudo obtener.
-
-    El diagnostico es informativo: nunca debe impedir arrancar. Carga las
-    librerias nativas del motor, y eso puede tardar mucho sin que nada este
-    roto (disco frio tras encender el equipo, el antivirus revisando las DLL).
-    Por eso corre como un proceso aparte que se puede vigilar y matar, se
-    avisa de que sigue vivo, y al agotar el plazo se salta.
-
-    Al arrancar la aplicacion se usa --quick (no importa PyTorch ni pyannote,
-    que son la parte lenta y ademas opcionales); con -Mode check o setup el
-    diagnostico es completo y el plazo, mas largo.
+    Lanza diagnose.py como proceso aparte y devuelve su seguimiento.
+    -Quick: no importa PyTorch ni pyannote (solo mira que esten en disco).
     #>
-    $thorough = $Mode -eq 'check' -or $Mode -eq 'setup'
-    $limit = if ($thorough) { [Math]::Max($CheckTimeout, 300) } else { $CheckTimeout }
+    param([switch] $Quick)
+
+    if (-not (Test-Path $venvPython)) { return $null }
 
     $outFile = [System.IO.Path]::GetTempFileName()
     $errFile = [System.IO.Path]::GetTempFileName()
     $arguments = "`"$(Join-Path $PSScriptRoot 'diagnose.py')`" --json"
-    if (-not $thorough) { $arguments += ' --quick' }
+    if ($Quick) { $arguments += ' --quick' }
 
     $env:PYTHONUTF8 = '1'
     try {
@@ -541,57 +542,103 @@ function Get-DiagnosisReport {
         $process = Start-Process -FilePath $venvPython -ArgumentList $arguments `
             -NoNewWindow -PassThru `
             -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    }
+    catch {
+        Remove-Item -Path $outFile, $errFile -Force -ErrorAction SilentlyContinue
+        Write-Warn "No se pudo ejecutar el diagnostico del entorno: $($_.Exception.Message)"
+        return $null
+    }
+    Add-ToChildJob -Process $process
+    return @{
+        Process = $process
+        Out     = $outFile
+        Err     = $errFile
+        Watch   = [System.Diagnostics.Stopwatch]::StartNew()
+    }
+}
 
-        $watch = [System.Diagnostics.Stopwatch]::StartNew()
-        $announced = 0
-        $timedOut = $false
-        while (-not $process.WaitForExit(500)) {
-            $seconds = [int] $watch.Elapsed.TotalSeconds
-            if ($seconds -ge $limit) {
-                $timedOut = $true
-                # /T: python.exe del venv es un lanzador; el interprete es su hijo.
-                & taskkill /F /T /PID $process.Id *> $null
-                break
-            }
-            if ($seconds -ge $announced + 10) {
-                $announced = $seconds - ($seconds % 10)
-                Write-Host "     sigue comprobando ($announced s de $limit como mucho)..." -ForegroundColor DarkGray
-            }
-        }
+function Stop-Diagnosis {
+    <# Mata el diagnostico si sigue vivo y borra sus archivos temporales. #>
+    param($Diagnosis)
 
-        if ($timedOut) {
-            Write-Warn "El diagnostico ha tardado mas de $limit s y se ha saltado: la aplicacion arranca igual."
-            Write-Host '       Suele ser el disco o el antivirus revisando las librerias. Para verlo con' -ForegroundColor DarkGray
-            Write-Host '       calma:  .\scripts\start.ps1 -Mode check' -ForegroundColor DarkGray
-            return $null
-        }
+    if ($null -eq $Diagnosis) { return }
+    if (-not $Diagnosis.Process.HasExited) {
+        # /T: python.exe del venv es un lanzador; el interprete es su hijo.
+        & taskkill /F /T /PID $Diagnosis.Process.Id *> $null
+    }
+    Remove-Item -Path $Diagnosis.Out, $Diagnosis.Err -Force -ErrorAction SilentlyContinue
+}
 
-        $raw = Get-Content -Path $outFile -Encoding UTF8 -ErrorAction SilentlyContinue |
+function Receive-Diagnosis {
+    <# Informe de un diagnostico ya terminado ($null si no se pudo leer). #>
+    param($Diagnosis)
+
+    try {
+        $raw = Get-Content -Path $Diagnosis.Out -Encoding UTF8 -ErrorAction SilentlyContinue |
             Where-Object { $_.TrimStart().StartsWith('{') } |
             Select-Object -Last 1
         if ($raw) {
             try { return ($raw | ConvertFrom-Json) } catch { }
         }
-
-        Write-Warn 'No se pudo leer el diagnostico del entorno; se arranca sin el.'
-        Get-Content -Path $errFile -Encoding UTF8 -ErrorAction SilentlyContinue |
+        Write-Warn 'No se pudo leer el diagnostico del entorno.'
+        Get-Content -Path $Diagnosis.Err -Encoding UTF8 -ErrorAction SilentlyContinue |
             Select-Object -Last 5 |
             ForEach-Object { Write-Host "       $_" -ForegroundColor DarkGray }
         return $null
     }
-    catch {
-        Write-Warn "No se pudo ejecutar el diagnostico del entorno: $($_.Exception.Message)"
-        return $null
-    }
     finally {
-        Remove-Item -Path $outFile, $errFile -Force -ErrorAction SilentlyContinue
+        Stop-Diagnosis $Diagnosis
     }
+}
+
+function Show-Diagnosis {
+    <#
+    Traduce el informe. -Brief (arranque normal): lo que esta bien se resume
+    en una linea y solo se detalla lo que hay que mirar.
+    #>
+    param($Report, [switch] $Brief)
+
+    $ok = 0
+    foreach ($check in @($Report.packages) + @($Report.tools) + @($Report.gpu)) {
+        switch ($check.status) {
+            'ok' {
+                $ok++
+                if (-not $Brief) { Write-Ok "$($check.name) $($check.detail)".TrimEnd() }
+            }
+            'opcional' { Write-Warn "$($check.name): $($check.detail)" }
+            'bloqueado' { Write-Problem "$($check.name): bloqueado por el Control de aplicaciones de Windows." }
+            default { Write-Problem "$($check.name): $($check.detail)" }
+        }
+    }
+    if ($Brief) { Write-Ok "entorno comprobado ($ok comprobaciones correctas)" }
+
+    if (@($Report.packages) | Where-Object { $_.status -eq 'bloqueado' }) {
+        Show-AppControlHelp -Enabled $Report.app_control_enabled
+    }
+}
+
+function Test-MissingPackages {
+    param($Report)
+
+    return $null -ne $Report -and @($Report.missing_packages).Count -gt 0
+}
+
+function Repair-PythonRequirements {
+    <# Reinstala las dependencias cuando el diagnostico dice que falta alguna. #>
+    $requirements = @(
+        (Join-Path $backend 'requirements.txt'),
+        (Join-Path $backend 'requirements-dev.txt')
+    )
+    Write-Host '     faltan paquetes: reinstalando dependencias...' -ForegroundColor DarkGray
+    Install-PythonRequirements -Requirements $requirements `
+        -Stamp (Join-Path $backend '.venv\.requirements.sha256') `
+        -Hash (Get-FilesHash -Paths $requirements)
 }
 
 function Invoke-Diagnosis {
     <#
-    Ejecuta scripts\diagnose.py (solo biblioteca estandar) y traduce su
-    informe. Si faltan paquetes de verdad, los instala y repite una vez.
+    Diagnostico completo en primer plano (-Mode check / setup). Si faltan
+    paquetes de verdad, los instala y repite una vez.
     #>
     param([switch] $Repaired)
 
@@ -602,33 +649,24 @@ function Invoke-Diagnosis {
         return
     }
 
-    $report = Get-DiagnosisReport
-    if ($null -eq $report) { return }
-
-    foreach ($check in @($report.packages) + @($report.tools) + @($report.gpu)) {
-        switch ($check.status) {
-            'ok' { Write-Ok "$($check.name) $($check.detail)".TrimEnd() }
-            'opcional' { Write-Warn "$($check.name): $($check.detail)" }
-            'bloqueado' { Write-Problem "$($check.name): bloqueado por el Control de aplicaciones de Windows." }
-            default { Write-Problem "$($check.name): $($check.detail)" }
-        }
+    Write-Host '     cargando el motor, PyTorch y pyannote (hasta un minuto la primera vez)...' -ForegroundColor DarkGray
+    $diagnosis = Start-Diagnosis
+    if ($null -eq $diagnosis) { return }
+    if (-not $diagnosis.Process.WaitForExit($CheckTimeout * 1000)) {
+        Stop-Diagnosis $diagnosis
+        Write-Problem "El diagnostico no ha terminado en $CheckTimeout s (ampliable con -CheckTimeout)."
+        return
     }
+    $report = Receive-Diagnosis $diagnosis
+    if ($null -eq $report) { return }
+    Show-Diagnosis -Report $report
 
-    if ($report.missing_packages.Count -gt 0 -and -not $Repaired -and -not $NoInstall) {
-        Write-Host '     faltan paquetes: reinstalando dependencias...' -ForegroundColor DarkGray
-        Install-PythonRequirements `
-            -Requirements @((Join-Path $backend 'requirements.txt'), (Join-Path $backend 'requirements-dev.txt')) `
-            -Stamp (Join-Path $backend '.venv\.requirements.sha256') `
-            -Hash (Get-FilesHash -Paths @((Join-Path $backend 'requirements.txt'), (Join-Path $backend 'requirements-dev.txt')))
+    if ((Test-MissingPackages $report) -and -not $Repaired -and -not $NoInstall) {
+        Repair-PythonRequirements
         # Solo se olvidan los problemas de este diagnostico (se va a repetir),
         # no los de los pasos anteriores.
         $problems.RemoveRange($mark, $problems.Count - $mark)
         Invoke-Diagnosis -Repaired
-        return
-    }
-
-    if (@($report.packages) | Where-Object { $_.status -eq 'bloqueado' }) {
-        Show-AppControlHelp -Enabled $report.app_control_enabled
     }
 }
 
@@ -660,6 +698,31 @@ function Show-AppControlHelp {
 
 # -- 5. Arranque ---------------------------------------------------------------
 
+function Test-PortOpen {
+    <#
+    True si alguien escucha en ese puerto de este equipo (IPv4 o IPv6).
+
+    Es la pregunta barata que se hace mientras un servidor arranca. Una
+    peticion HTTP a un puerto todavia cerrado tarda ~2 s en fallar en Windows
+    (reintenta la conexion), y eso convertia cada sondeo en una espera.
+    #>
+    param([int] $Number)
+
+    foreach ($address in @('127.0.0.1', '::1')) {
+        $client = $null
+        try {
+            $ip = [System.Net.IPAddress]::Parse($address)
+            $client = New-Object System.Net.Sockets.TcpClient ($ip.AddressFamily)
+            if ($client.ConnectAsync($ip, $Number).Wait(60) -and $client.Connected) { return $true }
+        }
+        catch { }
+        finally {
+            if ($null -ne $client) { $client.Close() }
+        }
+    }
+    return $false
+}
+
 function Get-HttpBody {
     <#
     Cuerpo de la respuesta de una URL local, o $null si nadie contesta.
@@ -670,6 +733,9 @@ function Get-HttpBody {
     varios segundos a CADA consulta a localhost.
     #>
     param([string] $Url, [int] $TimeoutSeconds = 3)
+
+    $port = ([System.Uri] $Url).Port
+    if (-not (Test-PortOpen -Number $port)) { return $null }
 
     $response = $null
     try {
@@ -760,6 +826,46 @@ function Stop-Servers {
     }
 }
 
+function Start-BackendProcess {
+    <# Lanza uvicorn en $Port y devuelve el proceso. #>
+    $arguments = @('-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', "$Port")
+    if ($Reload) {
+        # Solo se vigila el codigo de la aplicacion: sin --reload-dir uvicorn
+        # vigila toda la carpeta, entorno virtual incluido.
+        $arguments += @('--reload', '--reload-dir', 'app')
+    }
+    # -NoNewWindow: comparte la consola del lanzador, asi que al cerrarla (o
+    # con Ctrl+C) se para con ella y no quedan servidores sueltos.
+    $server = Start-Process -FilePath $venvPython -ArgumentList $arguments `
+        -WorkingDirectory $backend -NoNewWindow -PassThru
+    Add-ToChildJob -Process $server
+    return $server
+}
+
+function Start-FrontendProcess {
+    <#
+    Lanza Vite en $FrontendPort y devuelve el proceso.
+
+    Se llama a Vite directamente con node: pasar por `npm run dev` arranca
+    antes cmd y npm solo para acabar ejecutando esto mismo. Con --strictPort
+    Vite no cambia de puerto por su cuenta, que nos dejaria anunciando una
+    direccion equivocada; el puerto libre ya lo hemos elegido aqui.
+    #>
+    $vite = Join-Path $frontend 'node_modules\vite\bin\vite.js'
+    if ((Test-Path $vite) -and (Test-Tool 'node')) {
+        $server = Start-Process -FilePath (Get-Command node).Source `
+            -ArgumentList "`"$vite`"", '--port', "$FrontendPort", '--strictPort' `
+            -WorkingDirectory $frontend -NoNewWindow -PassThru
+    }
+    else {
+        $server = Start-Process -FilePath 'cmd.exe' `
+            -ArgumentList '/c', "npm run dev -- --port $FrontendPort --strictPort" `
+            -WorkingDirectory $frontend -NoNewWindow -PassThru
+    }
+    Add-ToChildJob -Process $server
+    return $server
+}
+
 function Start-Servers {
     <#
     Arranca lo que haga falta y devuelve @{ Backend; Frontend; Processes }.
@@ -788,126 +894,101 @@ function Start-Servers {
         $env:VITE_API_BASE_URL = "http://localhost:$Port"
     }
 
+    Write-Step 'Arrancando'
     if (-not $FrontendOnly -and -not $ReuseBackend) {
         if (-not $BackendOnly -and $FrontendPort -ne 5173) {
             $env:CORS_ORIGINS = Get-CorsOrigins -Number $FrontendPort
         }
-        Write-Step "Backend en http://localhost:$Port"
-        $arguments = @('-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', "$Port")
-        if ($Reload) {
-            # Solo se vigila el codigo de la aplicacion: sin --reload-dir uvicorn
-            # vigila toda la carpeta, entorno virtual incluido.
-            $arguments += @('--reload', '--reload-dir', 'app')
-        }
-        # -NoNewWindow: comparten la consola del lanzador, asi que al cerrarla
-        # (o con Ctrl+C) se paran con ella y no quedan servidores sueltos.
-        $server = Start-Process -FilePath $venvPython -ArgumentList $arguments `
-            -WorkingDirectory $backend -NoNewWindow -PassThru
-        Add-ToChildJob -Process $server
-        $started.Backend = $server
-        $started.Processes += $server
+        $started.Backend = Start-BackendProcess
+        $started.Processes += $started.Backend
     }
-
     if (-not $BackendOnly) {
-        Write-Step "Frontend en http://localhost:$FrontendPort"
-        # El puerto se le pasa a Vite: si no, arranca en el suyo por defecto.
-        # Con -strictPort no lo cambia por su cuenta, que nos dejaria anunciando
-        # una direccion equivocada; el puerto libre ya lo hemos elegido aqui.
-        $server = Start-Process -FilePath 'cmd.exe' `
-            -ArgumentList '/c', "npm run dev -- --port $FrontendPort --strictPort" `
-            -WorkingDirectory $frontend -NoNewWindow -PassThru
-        Add-ToChildJob -Process $server
-        $started.Frontend = $server
-        $started.Processes += $server
+        $started.Frontend = Start-FrontendProcess
+        $started.Processes += $started.Frontend
     }
 
     return $started
 }
 
-function Wait-ForBackend {
-    <#
-    Espera a que el backend conteste. No basta con que el puerto este abierto:
-    tarda unos segundos en cargar, y abrir el navegador antes solo muestra un
-    error. Se consulta la raiz, que contesta en cuanto el servidor acepta
-    peticiones (/health espera ademas a la deteccion de la GPU).
-
-    Devuelve 'ready', 'exited' (el proceso murio: no tiene sentido seguir
-    esperando) o 'timeout'.
-    #>
-    param([System.Diagnostics.Process] $Process, [int] $TimeoutSeconds = 120)
-
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    $announced = 0
-    while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
-        if ($null -ne $Process -and $Process.HasExited) { return 'exited' }
-        if (Test-Http -Url "http://127.0.0.1:$Port/" -TimeoutSeconds 2) { return 'ready' }
-        $seconds = [int] $watch.Elapsed.TotalSeconds
-        if ($seconds -ge $announced + 15) {
-            $announced = $seconds - ($seconds % 15)
-            Write-Host "     el backend sigue cargando ($announced s)..." -ForegroundColor DarkGray
-        }
-        Start-Sleep -Milliseconds 500
-    }
-    return 'timeout'
-}
-
 function Wait-ForServers {
     <#
-    Espera a que respondan los servidores, abre el navegador y se queda
-    vigilando hasta que se cierran.
+    Vigila los servidores desde que se lanzan hasta que se cierran.
 
-    Orden deliberado: primero el backend. La interfaz sin API solo muestra
-    errores, asi que abrirla antes es peor que esperar unos segundos. Si el
-    frontend tarda mas de la cuenta (primer arranque de Vite en un equipo
-    ocupado), no se da por vencido: sigue intentandolo mientras vigila, y abre
-    el navegador en cuanto contesta.
+    No hay esperas fijas: backend, frontend y diagnostico arrancan a la vez y
+    aqui solo se va mirando quien ha llegado. El navegador se abre en cuanto
+    contestan los dos servidores (la interfaz sin API solo muestra errores).
+    El diagnostico es aparte: su informe se imprime cuando termina y nunca
+    retrasa nada.
 
-    Si uno de los servidores se cae, se dice cual y se para el otro: medio
+    Si el diagnostico dice que faltan paquetes, se reinstalan las dependencias
+    y se relanza el backend una vez (aunque hubiera muerto al arrancar).
+    Si un servidor se cae despues, se dice cual y se para el otro: medio
     programa en pie solo da errores que no se entienden.
     #>
     param(
         [hashtable] $Servers,
-        [string] $Url
+        [string] $Url,
+        $Diagnosis = $null
     )
 
-    $processes = @($Servers.Processes)
+    $withBackend = $null -ne $Servers.Backend
     $withFrontend = $null -ne $Servers.Frontend
+    $backendReady = -not $withBackend
+    $frontendReady = -not $withFrontend
+    $pending = -not $NoBrowser -and $Url
+    $repaired = $false
+    $stuckWarned = $false
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+
+    if ($withBackend) { Write-Host "  API        http://localhost:$Port/docs" -ForegroundColor DarkGray }
+    Write-Host "  Interfaz   $Url" -ForegroundColor Green
+    Write-Host '  Ctrl+C aqui para parar los servidores.' -ForegroundColor DarkGray
+    Write-Host ''
 
     try {
-        if ($null -ne $Servers.Backend) {
-            Write-Host '     esperando al backend...' -ForegroundColor DarkGray
-            $state = Wait-ForBackend -Process $Servers.Backend
-            if ($state -eq 'exited') {
-                Write-Problem 'El backend se ha cerrado al arrancar: el error esta en los mensajes de arriba.'
-                return
-            }
-            if ($state -eq 'ready') { Write-Ok 'backend listo' }
-            else { Write-Warn 'El backend no responde todavia (mira los mensajes de arriba).' }
-        }
-
-        $pending = -not $NoBrowser -and $Url
-        if ($withFrontend) {
-            Write-Host '     esperando al frontend...' -ForegroundColor DarkGray
-        }
-
-        Write-Host ''
-        if ($null -ne $Servers.Backend) {
-            Write-Host "  API        http://localhost:$Port/docs" -ForegroundColor DarkGray
-        }
-        Write-Host "  Interfaz   $Url" -ForegroundColor Green
-        if ($pending) {
-            Write-Host '  El navegador se abre solo en cuanto este lista.' -ForegroundColor DarkGray
-        }
-        Write-Host '  Ctrl+C aqui para parar los servidores.' -ForegroundColor DarkGray
-        Write-Host ''
-
-        $announced = -not $withFrontend
-        $checked = Get-Date
         while ($true) {
-            Start-Sleep -Milliseconds 800
+            # Mientras algo arranca se mira a menudo; despues, solo se vigila.
+            $settled = $backendReady -and $frontendReady -and $null -eq $Diagnosis
+            Start-Sleep -Milliseconds $(if ($settled) { 800 } else { 100 })
 
-            if ($null -ne $Servers.Backend -and $Servers.Backend.HasExited) {
-                Write-Problem 'El backend se ha parado (el motivo esta en los mensajes de arriba).'
+            # -- Diagnostico en paralelo ---------------------------------
+            $report = $null
+            if ($null -ne $Diagnosis) {
+                if ($Diagnosis.Process.HasExited) {
+                    $report = Receive-Diagnosis $Diagnosis
+                    $Diagnosis = $null
+                    if ($null -ne $report) { Show-Diagnosis -Report $report -Brief }
+                }
+                elseif ($Diagnosis.Watch.Elapsed.TotalSeconds -gt $CheckTimeout) {
+                    Stop-Diagnosis $Diagnosis
+                    $Diagnosis = $null
+                    Write-Warn "El diagnostico del entorno no ha terminado en $CheckTimeout s y se ha descartado (no afecta a la aplicacion)."
+                }
+            }
+
+            # -- Reparacion: una sola vez --------------------------------
+            $backendDied = $withBackend -and $Servers.Backend.HasExited
+            if ((Test-MissingPackages $report) -and -not $repaired -and -not $NoInstall) {
+                $repaired = $true
+                Stop-Diagnosis $Diagnosis
+                $Diagnosis = $null
+                Stop-Servers -Processes @($Servers.Backend)
+                Repair-PythonRequirements
+                $Servers.Backend = Start-BackendProcess
+                $Servers.Processes = @($Servers.Backend, $Servers.Frontend | Where-Object { $null -ne $_ })
+                $backendReady = $false
+                $watch.Restart()
+                continue
+            }
+
+            # -- Servidores caidos ---------------------------------------
+            if ($backendDied) {
+                # Muerto al arrancar con el diagnostico aun en marcha: se le
+                # deja terminar, porque si lo que pasa es que falta un paquete
+                # se arregla solo (arriba) en vez de darlo por perdido.
+                if (-not $backendReady -and $null -ne $Diagnosis -and -not $repaired -and -not $NoInstall) { continue }
+                if ($backendReady) { Write-Problem 'El backend se ha parado (el motivo esta en los mensajes de arriba).' }
+                else { Write-Problem 'El backend no ha podido arrancar: el error esta en los mensajes de arriba.' }
                 break
             }
             if ($withFrontend -and $Servers.Frontend.HasExited) {
@@ -915,23 +996,28 @@ function Wait-ForServers {
                 break
             }
 
-            if (($pending -or -not $announced) -and (Get-Date) -gt $checked) {
-                $checked = (Get-Date).AddSeconds(2)
-                if (Test-Http -Url $Url) {
-                    if (-not $announced) {
-                        Write-Ok 'frontend listo'
-                        $announced = $true
-                    }
-                    if ($pending) {
-                        Start-Process $Url
-                        $pending = $false
-                    }
-                }
+            # -- Quien ha llegado ya -------------------------------------
+            if (-not $backendReady -and (Test-Http -Url "http://127.0.0.1:$Port/" -TimeoutSeconds 2)) {
+                $backendReady = $true
+                Write-Ok ('backend listo ({0:N1} s)' -f $watch.Elapsed.TotalSeconds)
+            }
+            if (-not $frontendReady -and (Test-Http -Url $Url -TimeoutSeconds 2)) {
+                $frontendReady = $true
+                Write-Ok ('frontend listo ({0:N1} s)' -f $watch.Elapsed.TotalSeconds)
+            }
+            if ($pending -and $backendReady -and $frontendReady) {
+                Start-Process $Url
+                $pending = $false
+            }
+            if (-not $stuckWarned -and -not $backendReady -and $watch.Elapsed.TotalSeconds -gt 60) {
+                $stuckWarned = $true
+                Write-Warn 'El backend sigue sin responder (mira los mensajes de arriba). Se sigue esperando.'
             }
         }
     }
     finally {
-        Stop-Servers -Processes $processes
+        Stop-Diagnosis $Diagnosis
+        Stop-Servers -Processes $Servers.Processes
         Write-Host 'Servidores detenidos.' -ForegroundColor Cyan
     }
 }
@@ -979,10 +1065,9 @@ switch ($Mode) {
     'backend' {
         Initialize-Tools
         Initialize-Backend
-        Invoke-Diagnosis
         $servers = Start-Servers -BackendOnly
         if ($servers.Processes.Count -gt 0) {
-            Wait-ForServers -Servers $servers -Url "http://localhost:$Port/docs"
+            Wait-ForServers -Servers $servers -Url "http://localhost:$Port/docs" -Diagnosis (Start-Diagnosis -Quick)
         }
     }
     'frontend' {
@@ -995,21 +1080,16 @@ switch ($Mode) {
     }
     default {
         Initialize-Tools
-        if ($reuseBackend) {
-            Initialize-Frontend
-        }
-        else {
-            Initialize-Backend
-            Initialize-Frontend
-            Invoke-Diagnosis
-        }
+        if (-not $reuseBackend) { Initialize-Backend }
+        Initialize-Frontend
         $servers = Start-Servers -ReuseBackend:$reuseBackend
         $expected = if ($reuseBackend) { 1 } else { 2 }
         if ($servers.Processes.Count -lt $expected) {
             Stop-Servers -Processes $servers.Processes
         }
         else {
-            Wait-ForServers -Servers $servers -Url "http://localhost:$FrontendPort"
+            $diagnosis = if ($reuseBackend) { $null } else { Start-Diagnosis -Quick }
+            Wait-ForServers -Servers $servers -Url "http://localhost:$FrontendPort" -Diagnosis $diagnosis
         }
     }
 }

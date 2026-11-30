@@ -86,14 +86,17 @@ Opciones de `start.ps1`: `-Port 8080`, `-FrontendPort 5174`, `-ForceInstall`
 (reinstala aunque no haya cambios), `-NoInstall` (solo informa), `-NoBrowser`,
 `-Diarization` (instala también PyTorch y pyannote, ~3 GB), `-Reload` (reinicia
 el backend al cambiar su código; solo para desarrollar, porque un reinicio mata
-la transcripción en curso) y `-CheckTimeout 60` (segundos que puede tardar el
-diagnóstico antes de saltarlo).
+la transcripción en curso).
 
-**Ninguna comprobación deja el arranque parado.** El diagnóstico corre con un
-límite de tiempo y, en el arranque normal, no carga PyTorch ni pyannote (solo
-mira que estén en disco; el diagnóstico completo es `-Mode check`). Si se agota
-el plazo, se salta con un aviso y la aplicación arranca igual. El backend, por
-su parte, detecta la GPU en segundo plano: responde en cuanto está listo.
+**El arranque no espera por las comprobaciones.** Tras las instantáneas (existe
+el entorno, las dependencias no han cambiado) se lanzan backend y frontend a la
+vez, y el diagnóstico del entorno corre **en paralelo**: su informe aparece
+cuando termina, resumido en una línea si todo está bien. En el arranque normal
+no carga PyTorch ni pyannote (solo mira que estén en disco; el diagnóstico
+completo es `-Mode check`). Si dice que falta un paquete, se reinstalan las
+dependencias y se relanza el backend. El backend, por su parte, detecta la GPU
+en segundo plano: responde en cuanto está listo. En total, unos 5 s hasta poder
+usar la aplicación.
 
 **Si la aplicación ya está abierta**, volver a pulsar el acceso directo no lanza
 una segunda copia: abre el navegador y termina. Y si aun así coinciden dos
